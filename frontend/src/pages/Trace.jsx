@@ -1,0 +1,154 @@
+import { useState } from "react"
+import { Icon, JudgementDetail, Status, Text, Verdict, duration } from "../components"
+
+const KIND_LABEL = { collaborator: "consulted", subflow: "sub-flow" }
+
+// Everything a run did: the run's verdict, then each agent step with its tool calls,
+// route, judge verdict and gate retries. Consulted agents sit under the agent that asked.
+export default function Trace({ run, onClose }) {
+  if (!run) return null
+  const steps = run.steps || []
+  const children = {}
+  for (const step of steps) (children[step.parent_id || ""] ||= []).push(step)
+  const top = children[""] || []
+  const live = run.status === "queued" || run.status === "running"
+  return (
+    <aside className="trace">
+      <header>
+        <div>
+          <p className="lead">Trace</p>
+          <h2>{run.flow_name}</h2>
+          <p className="muted">
+            <Status status={run.status} /> · {steps.length} step{steps.length === 1 ? "" : "s"} · {duration(run.elapsed_ms)}
+            {run.tokens_in || run.tokens_out ? ` · ${run.tokens_in + run.tokens_out} tokens` : ""} · v{run.flow_version}
+          </p>
+        </div>
+        <div className="row">
+          {onClose ? (
+            <a className="button ghost small" href={`#/runs/${run.id}`} title="Open this run on its own page">
+              Open
+            </a>
+          ) : null}
+          {onClose ? (
+            <button type="button" className="ghost icon" onClick={onClose} aria-label="Close trace">
+              <Icon name="close" />
+            </button>
+          ) : null}
+        </div>
+      </header>
+      <div className="trace-body">
+        <RunVerdict run={run} />
+        <ol className="steps-tree">
+          {top.map((step) => (
+            <StepCard key={step.id} step={step} childrenOf={children} />
+          ))}
+          {live ? (
+            <li className="step pending">
+              <div className="thinking">
+                <span />
+                <span />
+                <span />
+              </div>
+            </li>
+          ) : null}
+        </ol>
+        {run.error ? <p className="banner">{run.error}</p> : null}
+      </div>
+    </aside>
+  )
+}
+
+function RunVerdict({ run }) {
+  const judgement = run.judgement
+  if (!judgement) return null
+  return (
+    <section className="run-verdict">
+      <div className="row">
+        <strong>Final answer vs the original request</strong>
+        <Verdict judgement={judgement} compact />
+      </div>
+      {judgement.scores ? <JudgementDetail judgement={judgement} /> : null}
+    </section>
+  )
+}
+
+function StepCard({ step, childrenOf }) {
+  const [open, setOpen] = useState(step.status === "failed")
+  const nested = childrenOf[step.id] || []
+  const calls = step.tool_calls || []
+  return (
+    <li className={`step ${step.status}`}>
+      <div className="step-head">
+        <button type="button" className="step-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
+          <span className="step-name">{step.name}</span>
+          {KIND_LABEL[step.kind] ? <span className="badge">{KIND_LABEL[step.kind]}</span> : null}
+          {step.attempt > 1 ? <span className="badge restart">retry {step.attempt - 1}</span> : null}
+          {step.route ? (
+            <span className="badge route">
+              <Icon name="route" size={11} /> {step.route}
+            </span>
+          ) : null}
+          {calls.length ? <span className="badge">{calls.length} tool call{calls.length === 1 ? "" : "s"}</span> : null}
+        </button>
+        <span className="step-meta">
+          {step.status === "running" ? <span className="status running">working</span> : null}
+          {step.status === "failed" || step.status === "cancelled" ? <Status status={step.status} /> : null}
+          {step.finished_at ? <small>{duration(step.finished_at - step.started_at)}</small> : null}
+          <Verdict judgement={step.judgement} compact />
+        </span>
+      </div>
+      {open ? (
+        <div className="step-body">
+          {calls.length ? (
+            <div className="calls">
+              {calls.map((call, index) => (
+                <ToolCall key={call.id || index} call={call} />
+              ))}
+            </div>
+          ) : null}
+          {step.output ? (
+            <div className="step-output">
+              <Text text={step.output} />
+            </div>
+          ) : null}
+          {step.error ? <p className="why-note">{step.error}</p> : null}
+          {step.judgement && step.judgement.scores ? <JudgementDetail judgement={step.judgement} /> : null}
+          <details className="prompt">
+            <summary>What the agent was given</summary>
+            <pre>{step.input}</pre>
+          </details>
+          {step.model ? <p className="tiny muted">Model {step.model}</p> : null}
+        </div>
+      ) : null}
+      {nested.length ? (
+        <ol className="steps-tree nested">
+          {nested.map((child) => (
+            <StepCard key={child.id} step={child} childrenOf={childrenOf} />
+          ))}
+        </ol>
+      ) : null}
+    </li>
+  )
+}
+
+function ToolCall({ call }) {
+  const [open, setOpen] = useState(false)
+  const args = JSON.stringify(call.arguments || {})
+  return (
+    <div className={`call${call.error ? " error" : ""}`}>
+      <button type="button" className="call-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Icon name={call.source === "agent" ? "users" : call.source === "route" ? "route" : "wrench"} size={12} />
+        <code>{call.name}</code>
+        <span className="call-args">{args.length > 80 ? `${args.slice(0, 80)}…` : args}</span>
+        {call.duration_ms !== undefined ? <small>{duration(call.duration_ms)}</small> : null}
+      </button>
+      {open ? (
+        <div className="call-body">
+          <pre>{JSON.stringify(call.arguments || {}, null, 2)}</pre>
+          <pre className={call.error ? "error" : ""}>{call.result}</pre>
+        </div>
+      ) : null}
+    </div>
+  )
+}

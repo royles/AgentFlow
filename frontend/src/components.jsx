@@ -1,0 +1,252 @@
+import { useState } from "react"
+
+export function Field({ label, hint, children }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children}
+      {hint ? <small>{hint}</small> : null}
+    </label>
+  )
+}
+
+const ICONS = {
+  send: "M12 19V5M5 12l7-7 7 7",
+  plus: "M12 5v14M5 12h14",
+  gear: "M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z",
+  close: "M18 6L6 18M6 6l12 12",
+  chevronLeft: "M15 18l-6-6 6-6",
+  chevronRight: "M9 18l6-6-6-6",
+  chevronDown: "M6 9l6 6 6-6",
+  cpu: "M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2M7 5h10a2 2 0 012 2v10a2 2 0 01-2 2H7a2 2 0 01-2-2V7a2 2 0 012-2zM9 9h6v6H9z",
+  plug: "M9 2v6M15 2v6M6 8h12v4a6 6 0 01-12 0V8zM12 18v4",
+  thumbUp: "M7 22H4a2 2 0 01-2-2v-7a2 2 0 012-2h3M7 22V11l4-9a3 3 0 013 3v4h5.6a2 2 0 012 2.3l-1.4 9a2 2 0 01-2 1.7H7z",
+  thumbDown: "M17 2h3a2 2 0 012 2v7a2 2 0 01-2 2h-3M17 2v11l-4 9a3 3 0 01-3-3v-4H4.4a2 2 0 01-2-2.3l1.4-9A2 2 0 015.8 2H17z",
+  gauge: "M3 3v18h18M7 15l4-4 3 3 5-6",
+  history: "M3 12a9 9 0 109-9 9.7 9.7 0 00-6.7 2.8L3 8M3 3v5h5M12 7v5l3 2",
+  trash: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14",
+  lock: "M5 11h14v10H5zM8 11V7a4 4 0 018 0v4",
+  globe: "M12 21a9 9 0 100-18 9 9 0 000 18zM3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18",
+  flow: "M5 4h4v4H5zM15 16h4v4h-4zM15 4h4v4h-4zM9 6h6M17 8v8M7 8v6a2 2 0 002 2h6",
+  play: "M6 4l14 8-14 8V4z",
+  stop: "M6 6h12v12H6z",
+  calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
+  list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+  wrench: "M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.6 2.6-2.4-.6-.6-2.4 2.6-2.6z",
+  sparkle: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z",
+  check: "M20 6L9 17l-5-5",
+  scale: "M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 006 0L5 7zM19 7l-3 7a3 3 0 006 0l-3-7z",
+  agent: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0",
+  route: "M6 3v6a3 3 0 003 3h6a3 3 0 013 3v6M18 3l3 3-3 3M6 21l-3-3 3-3",
+  users: "M9 11a4 4 0 100-8 4 4 0 000 8zM1 21a8 8 0 0116 0M17 3.1a4 4 0 010 7.8M23 21a8 8 0 00-5-7.4",
+  save: "M5 3h11l3 3v15H5zM8 3v6h8V3M8 21v-7h8v7",
+  code: "M16 18l6-6-6-6M8 6l-6 6 6 6",
+  edit: "M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4",
+  refresh: "M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5",
+  layout: "M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z",
+}
+
+export function Icon({ name, size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={ICONS[name]} />
+    </svg>
+  )
+}
+
+// Private items are seen by their owner and admins. Public items are seen and used by
+// everyone, and changed only by their owner or an admin. The server enforces this.
+export function Sharing({ value, onChange, noun, owner, users, onOwner }) {
+  return (
+    <fieldset className="sharing">
+      <legend>Who can use this {noun}</legend>
+      <label>
+        <input type="radio" name="visibility" value="private" checked={value === "private"} onChange={() => onChange("private")} />
+        <Icon name="lock" size={14} />
+        <span>
+          <strong>Private</strong> Only you and admins can see it.
+        </span>
+      </label>
+      <label>
+        <input type="radio" name="visibility" value="public" checked={value === "public"} onChange={() => onChange("public")} />
+        <Icon name="globe" size={14} />
+        <span>
+          <strong>Public</strong> Everyone can see, chat with and run it. Only the owner and admins can change it.
+        </span>
+      </label>
+      {users ? (
+        <Field label="Owner" hint="As an admin you can hand it to another user.">
+          <select value={owner} onChange={(event) => onOwner(event.target.value)}>
+            {users.some((item) => item.username === owner) ? null : <option value={owner}>{owner}</option>}
+            {users.map((item) => (
+              <option key={item.username} value={item.username}>
+                {item.username}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : null}
+    </fieldset>
+  )
+}
+
+export function SharingBadge({ item, me }) {
+  const mine = !me || item.owner === me
+  return (
+    <span className={`badge ${item.visibility}`} title={mine ? undefined : `Owned by ${item.owner}`}>
+      <Icon name={item.visibility === "public" ? "globe" : "lock"} size={11} />
+      {item.visibility === "public" ? "Public" : "Private"}
+      {mine ? "" : ` · ${item.owner}`}
+    </span>
+  )
+}
+
+export const grade = (score) => (score === null || score === undefined ? "" : score >= 0.75 ? "good" : score >= 0.5 ? "fair" : "poor")
+export const pct = (score) => (score === null || score === undefined ? "–" : `${Math.round(score * 100)}`)
+
+const VERDICT_CLASS = { pass: "good", warn: "fair", fail: "poor" }
+
+// The judge's verdict on a step or a run: a chip that opens the reasons.
+export function Verdict({ judgement, compact = false }) {
+  const [open, setOpen] = useState(false)
+  if (!judgement) return null
+  if (judgement.pending) return <span className="score scoring">judging…</span>
+  if (judgement.error) return <span className="score" title={judgement.error}>not judged</span>
+  const label = `${judgement.verdict} · ${pct(judgement.score)}`
+  return (
+    <span className="verdict">
+      <button type="button" className={`score ${VERDICT_CLASS[judgement.verdict] || ""}`} onClick={() => setOpen(!open)} aria-expanded={open} title="Judge's verdict">
+        <Icon name="scale" size={11} /> {label}
+        {judgement.gate ? ` · try ${judgement.gate.attempt}/${judgement.gate.of}` : ""}
+      </button>
+      {open && !compact ? <JudgementDetail judgement={judgement} /> : null}
+      {open && compact ? (
+        <span className="verdict-pop">
+          <JudgementDetail judgement={judgement} />
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+const DIMENSIONS = {
+  goal_alignment: "Goal alignment",
+  intent_fidelity: "Intent fidelity",
+  role_adherence: "Role adherence",
+  quality: "Quality",
+  fulfilment: "Fulfils the request",
+}
+
+export function JudgementDetail({ judgement }) {
+  return (
+    <span className="score-details">
+      <span className="bars">
+        {Object.entries(judgement.scores || {}).map(([key, value]) => (
+          <span key={key} className="bar-row">
+            <span>{DIMENSIONS[key] || key}</span>
+            <span className="meter">
+              <span className={grade(value)} style={{ width: `${Math.round(value * 100)}%` }} />
+            </span>
+            <b>{pct(value)}</b>
+          </span>
+        ))}
+      </span>
+      {judgement.reason ? <span className="reason">{judgement.reason}</span> : null}
+      {judgement.concerns?.length ? (
+        <span className="concerns">
+          {judgement.concerns.map((item, index) => (
+            <span key={index}>• {item}</span>
+          ))}
+        </span>
+      ) : null}
+      {judgement.feedback ? (
+        <span className="reason">
+          <b>Feedback:</b> {judgement.feedback}
+        </span>
+      ) : null}
+      {judgement.gate ? (
+        <span className="tiny muted">
+          Gate: needs {pct(judgement.gate.threshold)} · {judgement.gate.passed ? "passed" : "sent back"}
+        </span>
+      ) : null}
+      {judgement.judge_model ? <span className="tiny muted">Judged by {judgement.judge_model}</span> : null}
+    </span>
+  )
+}
+
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function CopyButton({ text, label = "Copy" }) {
+  const [state, setState] = useState("")
+  async function onCopy() {
+    setState((await copyText(text)) ? "Copied" : "Select and copy")
+    setTimeout(() => setState(""), 2000)
+  }
+  return (
+    <button type="button" className="ghost small" onClick={onCopy}>
+      {state || label}
+    </button>
+  )
+}
+
+export const when = (ms) => (ms ? new Date(ms).toLocaleString() : "–")
+export const duration = (ms) => (ms === null || ms === undefined ? "–" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`)
+
+export function ago(ms) {
+  if (!ms) return ""
+  const seconds = Math.round((Date.now() - ms) / 1000)
+  if (seconds < 60) return "just now"
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`
+  return new Date(ms).toLocaleDateString()
+}
+
+const INLINE = /(\*\*[^*]+\*\*|`[^`]+`)/g
+const LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])\s+/
+const HEADING = /^#{1,4}\s+/
+
+function inline(text) {
+  return text.split(INLINE).map((part, index) => {
+    if (part.length > 4 && part.startsWith("**") && part.endsWith("**")) return <strong key={index}>{part.slice(2, -2)}</strong>
+    if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>
+    return part
+  })
+}
+
+// A small renderer for what chat models usually write: paragraphs, headings, lists, bold and code.
+export function Text({ text }) {
+  return String(text || "")
+    .trim()
+    .split(/\n{2,}/)
+    .map((block, index) => {
+      const lines = block.split("\n")
+      if (block.startsWith("```")) return <pre key={index} className="snippet-code">{block.replace(/^```\w*\n?|```$/g, "")}</pre>
+      if (lines.length === 1 && HEADING.test(lines[0])) return <h4 key={index}>{inline(lines[0].replace(HEADING, ""))}</h4>
+      if (lines.every((line) => LIST_ITEM.test(line))) {
+        const ordered = /^\s*\d/.test(lines[0])
+        const items = lines.map((line, i) => <li key={i}>{inline(line.replace(LIST_ITEM, ""))}</li>)
+        return ordered ? <ol key={index}>{items}</ol> : <ul key={index}>{items}</ul>
+      }
+      return (
+        <p key={index}>
+          {lines.map((line, i) => (
+            <span key={i}>
+              {i ? <br /> : null}
+              {inline(HEADING.test(line) ? line.replace(HEADING, "") : line)}
+            </span>
+          ))}
+        </p>
+      )
+    })
+}
+
+export function Status({ status }) {
+  return <span className={`status ${status}`}>{status}</span>
+}

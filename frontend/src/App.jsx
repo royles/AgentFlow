@@ -1,0 +1,170 @@
+import { Suspense, lazy, useCallback, useEffect, useState } from "react"
+import { api, setCsrf } from "./api"
+import { Icon } from "./components"
+import Access from "./pages/Access"
+import Chat from "./pages/Chat"
+import Connect from "./pages/Connect"
+import Login from "./pages/Login"
+import Models from "./pages/Models"
+import NewFlow from "./pages/NewFlow"
+import Quality from "./pages/Quality"
+import Runs from "./pages/Runs"
+import Schedules from "./pages/Schedules"
+import Tools from "./pages/Tools"
+
+const Designer = lazy(() => import("./pages/Designer"))
+
+function readRoute() {
+  const [hash, search = ""] = (window.location.hash.replace(/^#/, "") || "/").split("?")
+  const params = Object.fromEntries(new URLSearchParams(search))
+  const design = hash.match(/^\/flow\/([^/]+)\/design$/)
+  if (design) return { name: "design", id: decodeURIComponent(design[1]), params }
+  const chat = hash.match(/^\/flow\/([^/]+)$/)
+  if (chat) return { name: "chat", id: decodeURIComponent(chat[1]), params }
+  const run = hash.match(/^\/runs\/([^/]+)$/)
+  if (run) return { name: "runs", id: decodeURIComponent(run[1]), params }
+  const simple = hash.match(/^\/(new|runs|schedules|quality|tools|models|connect|access)$/)
+  if (simple) return { name: simple[1], params }
+  return { name: "home", params }
+}
+
+export default function App() {
+  const [session, setSession] = useState(null)
+
+  const adopt = useCallback((reply) => {
+    setCsrf(reply?.csrf)
+    setSession(reply)
+  }, [])
+
+  useEffect(() => {
+    api
+      .session()
+      .then(adopt)
+      .catch(() => adopt({ auth: true, user: null }))
+    const signedOut = () => adopt({ auth: true, user: null })
+    window.addEventListener("agentflow:signed-out", signedOut)
+    return () => window.removeEventListener("agentflow:signed-out", signedOut)
+  }, [adopt])
+
+  if (session === null) return null
+  if (session.auth && !session.user) return <Login onSignedIn={adopt} />
+  return <Workspace user={session.user} auth={session.auth} onSignOut={() => api.logout().finally(() => adopt({ auth: true, user: null }))} />
+}
+
+function Workspace({ user, auth, onSignOut }) {
+  const [route, setRoute] = useState(readRoute)
+  const [flows, setFlows] = useState([])
+  const [loaded, setLoaded] = useState(false)
+  const admin = user.roles.includes("admin")
+
+  const refresh = useCallback(
+    () =>
+      api
+        .listFlows()
+        .then((result) => setFlows(result.flows))
+        .catch(() => {})
+        .finally(() => setLoaded(true)),
+    [],
+  )
+
+  useEffect(() => {
+    refresh()
+    const onChange = () => setRoute(readRoute())
+    window.addEventListener("hashchange", onChange)
+    return () => window.removeEventListener("hashchange", onChange)
+  }, [refresh])
+
+  useEffect(() => {
+    if (route.name !== "home" || !loaded || flows.length === 0) return
+    const last = localStorage.getItem("agentflow:last-flow")
+    const target = flows.find((item) => item.id === last) || flows[0]
+    window.location.replace(`#/flow/${target.id}`)
+  }, [route, loaded, flows])
+
+  const activeFlow = route.name === "chat" || route.name === "design" ? route.id : null
+  const work = [
+    ["runs", "list", "Runs"],
+    ["schedules", "calendar", "Schedules"],
+    ["quality", "gauge", "Quality"],
+  ]
+  const foot = [
+    ["tools", "wrench", "Tools"],
+    admin ? ["models", "cpu", "Models"] : null,
+    ["connect", "plug", "API & MCP"],
+    ["access", "gear", "Access"],
+  ].filter(Boolean)
+  const flow = flows.find((item) => item.id === activeFlow)
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <a className="brand" href="#/">
+          <img className="logo" src="favicon.svg" alt="" />
+          AgentFlow
+        </a>
+        <a className="button new" href="#/new">
+          <Icon name="plus" /> New flow
+        </a>
+        <p className="label">Flows</p>
+        <nav className="flow-list" aria-label="Flows">
+          {flows.map((item) => (
+            <a key={item.id} href={`#/flow/${item.id}`} aria-current={item.id === activeFlow ? "page" : undefined} title={item.description || item.name}>
+              <Icon name="flow" size={15} />
+              <span>{item.name}</span>
+              {item.visibility === "public" ? (
+                <span className="shared" title={`Public, owned by ${item.owner}`}>
+                  <Icon name="globe" size={12} />
+                </span>
+              ) : null}
+              <small title="Agents">{item.agent_count}</small>
+            </a>
+          ))}
+          {loaded && flows.length === 0 ? <p className="muted small-note">None yet</p> : null}
+        </nav>
+        <nav aria-label="Work">
+          {work.map(([name, icon, label]) => (
+            <a key={name} href={`#/${name}`} aria-current={route.name === name ? "page" : undefined}>
+              <Icon name={icon} size={15} />
+              <span>{label}</span>
+            </a>
+          ))}
+        </nav>
+        <nav className="foot" aria-label="Settings">
+          {foot.map(([name, icon, label]) => (
+            <a key={name} href={`#/${name}`} aria-current={route.name === name ? "page" : undefined}>
+              <Icon name={icon} size={15} />
+              <span>{label}</span>
+            </a>
+          ))}
+          {auth ? (
+            <button type="button" className="signout" onClick={onSignOut} title="Sign out">
+              <span>{user.username}</span>
+              <small>Sign out</small>
+            </button>
+          ) : null}
+        </nav>
+      </aside>
+      <div className="stage">
+        {route.name === "chat" ? <Chat key={route.id} id={route.id} canEdit={Boolean(flow?.can_edit)} params={route.params} /> : null}
+        {route.name === "design" ? (
+          <Suspense fallback={<main className="page muted">Loading the designer…</main>}>
+            <Designer key={route.id} id={route.id} admin={admin} onChange={refresh} />
+          </Suspense>
+        ) : null}
+        {route.name === "new" ? <Page><NewFlow onChange={refresh} /></Page> : null}
+        {route.name === "runs" ? <Page><Runs key={route.id || "all"} id={route.id} flows={flows} params={route.params} /></Page> : null}
+        {route.name === "schedules" ? <Page><Schedules flows={flows} params={route.params} /></Page> : null}
+        {route.name === "quality" ? <Page><Quality flows={flows} params={route.params} /></Page> : null}
+        {route.name === "tools" ? <Page><Tools admin={admin} /></Page> : null}
+        {route.name === "models" && admin ? <Page><Models /></Page> : null}
+        {route.name === "connect" ? <Page><Connect user={user} auth={auth} flows={flows} /></Page> : null}
+        {route.name === "access" ? <Page><Access user={user} /></Page> : null}
+        {route.name === "home" && loaded && flows.length === 0 ? <Page><NewFlow welcome onChange={refresh} /></Page> : null}
+      </div>
+    </div>
+  )
+}
+
+function Page({ children }) {
+  return <div className="page">{children}</div>
+}
