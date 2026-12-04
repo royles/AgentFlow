@@ -81,7 +81,7 @@ def describe_flow(flow: str) -> dict:
     item = _guard(lambda: flows.get_flow(flow))
     spec = item["spec"]
     return {
-        "id": item["id"], "name": item["name"], "goal": item["goal"], "description": item["description"],
+        "id": item["id"], "name": item["name"], "goal": item["goal"], "description": item["description"], "version": item["version"],
         "agents": [{"id": n["id"], "name": n["data"]["name"], "role": n["data"]["role"], "tools": n["data"]["tools"],
                     "router": n["data"]["router"], "collaborators": n["data"]["collaborators"]} for n in spec["nodes"] if n["type"] == "agent"],
         "edges": [{"from": e["source"], "to": e["target"], "label": e["label"]} for e in spec["edges"]],

@@ -1,6 +1,7 @@
 """FastAPI application: JSON API, React UI, and the MCP endpoint."""
 
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -8,10 +9,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from backend import (
-    accesslog, builtin_tools, designer, flows, mcp_servers, model_settings, model_test, runs, schedules, security, templates,
+    accesslog, builtin_tools, designer, flows, mcp_servers, model_settings, model_test, runs, schedules, security, templates, transfer, versions,
 )
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
@@ -213,6 +214,26 @@ async def draft_flow(payload: dict) -> dict:
     return await _threaded(lambda: designer.draft(str(payload.get("description") or "")))
 
 
+@app.post("/api/flows/import/preview")
+def preview_import(payload: dict) -> dict:
+    """Check an exported flow document and show what importing it would do: MCP server matches, sub-flows, problems."""
+    return _call(lambda: transfer.preview(payload))
+
+
+@app.post("/api/flows/import", status_code=201)
+def import_flow(payload: dict) -> dict:
+    """Import an exported flow: `{"document": <export>, "mcp_map": {source id: target id or ""}, "missing_tools": "error" | "drop"}`."""
+    return _call(lambda: transfer.import_flow(payload))
+
+
+@app.get("/api/flows/{flow_id}/export")
+def export_flow(flow_id: str, history: bool = False) -> JSONResponse:
+    """The flow as a portable `agentflow.flow` document, with the flows and MCP servers it needs. Never includes secrets."""
+    document = _call(lambda: transfer.export(flow_id, history))
+    filename = re.sub(r"[^A-Za-z0-9_-]+", "-", document["flow"]["name"]).strip("-").lower() or "flow"
+    return JSONResponse(document, headers={"Content-Disposition": f'attachment; filename="{filename}.agentflow.json"'})
+
+
 @app.get("/api/flows/{flow_id}")
 def get_flow(flow_id: str) -> dict:
     return _call(lambda: flows.get_flow(flow_id))
@@ -231,6 +252,28 @@ def patch_flow(flow_id: str, payload: dict) -> dict:
 @app.delete("/api/flows/{flow_id}", status_code=204)
 def delete_flow(flow_id: str) -> None:
     _call(lambda: flows.delete_flow(flow_id))
+
+
+@app.get("/api/flows/{flow_id}/versions")
+def list_flow_versions(flow_id: str) -> dict:
+    """Every saved version, newest first: who saved it, what changed, and how its runs went."""
+    return _call(lambda: versions.list_versions(flow_id))
+
+
+@app.get("/api/flows/{flow_id}/versions/compare")
+def compare_flow_versions(flow_id: str, older: int, newer: int) -> dict:
+    return _call(lambda: versions.compare(flow_id, older, newer))
+
+
+@app.get("/api/flows/{flow_id}/versions/{version}")
+def get_flow_version(flow_id: str, version: int) -> dict:
+    return _call(lambda: versions.get_version(flow_id, version))
+
+
+@app.post("/api/flows/{flow_id}/versions/{version}/restore")
+def restore_flow_version(flow_id: str, version: int, payload: dict | None = None) -> dict:
+    """Make an old version current again. It is saved as a new version, so history is never rewritten."""
+    return _call(lambda: versions.restore(flow_id, version, str((payload or {}).get("note") or "")))
 
 
 # --- runs and chat -----------------------------------------------------------------------------

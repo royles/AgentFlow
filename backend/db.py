@@ -113,6 +113,20 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     owner TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS flow_versions (
+    flow_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    goal TEXT NOT NULL DEFAULT '',
+    spec TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    changes TEXT NOT NULL DEFAULT '[]',
+    restored_from INTEGER,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (flow_id, version)
+);
 """
 
 

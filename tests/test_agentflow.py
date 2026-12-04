@@ -298,6 +298,97 @@ class AppTests(unittest.TestCase):
         self.assertEqual(run["steps"][0]["tool_calls"][0]["source"], "mcp")
         self.assertIn("MCP calculator", run["steps"][0]["tool_calls"][0]["result"])
 
+    def test_versions_track_changes_and_restore(self):
+        flow = self.flow("pipeline", name="Versioned")
+        spec = flow["spec"]
+        for node in spec["nodes"]:
+            node["position"]["x"] += 40
+        moved = self.admin.put(f"/api/flows/{flow['id']}", json={"spec": spec}).json()
+        self.assertEqual(moved["version"], 1, "moving nodes is not a new version")
+        writer = next(node for node in spec["nodes"] if node["data"].get("name") == "Writer")
+        writer["data"]["instructions"] = "Write in plain English for a ten year old."
+        original_tools = list(writer["data"]["tools"])
+        writer["data"]["tools"] = original_tools + ["calculator"]
+        changed = self.admin.put(f"/api/flows/{flow['id']}", json={"spec": spec, "note": "Simpler writing"}).json()
+        self.assertEqual(changed["version"], 2)
+        run = self.run_flow(flow["id"], "Write about tides")
+        self.assertEqual(run["flow_version"], 2)
+
+        listing = self.admin.get(f"/api/flows/{flow['id']}/versions").json()
+        self.assertEqual([item["version"] for item in listing["versions"]], [2, 1])
+        latest = listing["versions"][0]
+        self.assertEqual((latest["note"], latest["author"], latest["stats"]["runs"]), ("Simpler writing", "boss", 1))
+        self.assertIn("Writer: changed instructions.", latest["changes"])
+        self.assertIn("Writer: added tool calculator.", latest["changes"])
+        self.assertTrue(listing["versions"][1]["changes"][0].startswith("Created with 3 agents"))
+        self.assertEqual(self.admin.get(f"/api/flows/{flow['id']}/versions/1").json()["spec"]["nodes"][0]["position"]["x"], spec["nodes"][0]["position"]["x"])
+
+        restored = self.admin.post(f"/api/flows/{flow['id']}/versions/1/restore", json={}).json()
+        self.assertEqual(restored["version"], 3)
+        writer_now = next(node for node in restored["spec"]["nodes"] if node["data"].get("name") == "Writer")
+        self.assertEqual(writer_now["data"]["tools"], original_tools)
+        third = self.admin.get(f"/api/flows/{flow['id']}/versions/3").json()
+        self.assertEqual((third["restored_from"], third["note"]), (1, "Restored version 1."))
+        again = self.admin.post(f"/api/flows/{flow['id']}/versions/3/restore", json={})
+        self.assertEqual(again.status_code, 400)
+        compared = self.admin.get(f"/api/flows/{flow['id']}/versions/compare", params={"older": 2, "newer": 3}).json()
+        self.assertIn("Writer: removed tool calculator.", compared["changes"])
+        other = login(self.app.url, "chris")
+        self.assertEqual(other.get(f"/api/flows/{flow['id']}/versions").status_code, 404)
+        other.close()
+
+    def test_export_and_import_between_instances(self):
+        server = self.admin.post("/api/mcp-servers", json={"name": "Weather", "url": "https://weather.example.com/mcp",
+                                                           "headers": {"Authorization": "Bearer weather-secret"}}).json()
+        helper = self.flow("assistant", name="Exported helper", goal="Help the exported flow, and only it.")
+        spec = {"goal": "Answer with help", "nodes": [{"id": "input", "type": "input"}, {"id": "output", "type": "output"},
+                {"id": "a", "type": "agent", "data": {"name": "Lead", "tools": [f"flow:{helper['id']}", f"mcp:{server['id']}/forecast", "calculator"]}}],
+                "edges": [{"source": "input", "target": "a"}, {"source": "a", "target": "output"}]}
+        main = self.admin.post("/api/flows", json={"name": "Exported main", "spec": spec}).json()
+        spec["nodes"][2]["data"]["instructions"] = "Be brief."
+        self.admin.put(f"/api/flows/{main['id']}", json={"spec": spec, "note": "Brevity"})
+
+        reply = self.admin.get(f"/api/flows/{main['id']}/export", params={"history": "true"})
+        self.assertIn("attachment", reply.headers["content-disposition"])
+        document = reply.json()
+        self.assertEqual((document["format"], document["format_version"]), ("agentflow.flow", 1))
+        self.assertEqual([item["version"] for item in document["history"]], [1, 2])
+        self.assertEqual([item["name"] for item in document["dependencies"]["flows"]], ["Exported helper"])
+        self.assertEqual(document["dependencies"]["mcp_servers"][0]["header_names"], ["Authorization"])
+        self.assertNotIn("weather-secret", json.dumps(document))
+
+        # Another instance: neither the flows nor the MCP server exist there.
+        for item in (main, helper):
+            self.admin.delete(f"/api/flows/{item['id']}")
+        self.admin.delete(f"/api/mcp-servers/{server['id']}")
+        preview = self.admin.post("/api/flows/import/preview", json={"document": document}).json()
+        self.assertEqual((preview["name"], preview["history"], preview["mcp_servers"][0]["match"]), ("Exported main", 2, None))
+        refused = self.admin.post("/api/flows/import", json={"document": document})
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("weather.example.com", refused.json()["detail"])
+
+        imported = self.admin.post("/api/flows/import", json={"document": document, "missing_tools": "drop"}).json()
+        flow = imported["flow"]
+        self.assertEqual((flow["name"], flow["version"]), ("Exported main", 2))
+        self.assertEqual([item["name"] for item in imported["created_subflows"]], ["Exported helper"])
+        lead = flowspec.agent_nodes(flow["spec"])[0]["data"]
+        self.assertEqual(lead["tools"], [f"flow:{imported['created_subflows'][0]['id']}", "calculator"])
+        self.assertEqual(imported["dropped_tools"], [f"Lead: mcp:{server['id']}/forecast"])
+        history = self.admin.get(f"/api/flows/{flow['id']}/versions").json()["versions"]
+        self.assertIn("Brevity", history[0]["note"])
+        self.assertIn("[v2 by boss", history[0]["note"])
+        self.assertEqual(self.run_flow(flow["id"], "What is 2 + 2?")["status"], "done")
+
+        weather = self.admin.post("/api/mcp-servers", json={"name": "Weather here", "url": "https://weather.example.com/mcp/"}).json()
+        second = self.admin.post("/api/flows/import", json={"document": document, "history": False}).json()
+        self.assertEqual(second["mcp_mapping"], {server["id"]: weather["id"]}, "matched by address")
+        self.assertEqual([item["id"] for item in second["reused_subflows"]], [imported["created_subflows"][0]["id"]])
+        self.assertEqual(second["flow"]["name"], "Exported main (2)")
+        self.assertEqual(second["flow"]["version"], 1)
+        self.assertIn(f"mcp:{weather['id']}/forecast", flowspec.agent_nodes(second["flow"]["spec"])[0]["data"]["tools"])
+        bad = self.admin.post("/api/flows/import", json={"document": {"format": "something-else"}})
+        self.assertEqual(bad.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

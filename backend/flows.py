@@ -75,6 +75,12 @@ def _check_tools(spec: dict) -> None:
             get_flow(ref[5:])
 
 
+def _versions():
+    from backend import versions
+
+    return versions
+
+
 def create_flow(payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise BadRequest("Send the flow as an object.")
@@ -94,6 +100,7 @@ def create_flow(payload: dict) -> dict:
             "INSERT INTO flows (id, name, description, goal, spec, owner, visibility, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
             (flow_id, clean["name"], clean["description"], clean["goal"], db.dumps(clean["spec"]), security.new_owner(), visibility, stamp, stamp),
         )
+        _versions().record(conn, flow_id, 1, clean, payload.get("note") or "", _versions().diff(None, "", clean["spec"], clean["goal"]))
     return get_flow(flow_id)
 
 
@@ -104,12 +111,25 @@ def update_flow(flow_ref: str, payload: dict) -> dict:
     clean = _fields(payload, dict(row))
     visibility = security.check_visibility(payload.get("visibility"), row["visibility"]) if "visibility" in payload else row["visibility"]
     owner = security.check_new_owner(payload["owner"]) if payload.get("owner") and payload["owner"] != row["owner"] else row["owner"]
-    changed = db.dumps(clean["spec"]) != row["spec"] or clean["goal"] != row["goal"]
+    old_spec = db.loads(row["spec"], {})
+    changed = not _versions().same_behaviour(old_spec, clean["spec"]) or clean["goal"] != row["goal"]
+    if not changed and payload.get("restored_from"):
+        raise BadRequest("That version already behaves the same as the current one.")
+    version = row["version"] + 1 if changed else row["version"]
     with db.connection() as conn:
         conn.execute(
-            "UPDATE flows SET name = ?, description = ?, goal = ?, spec = ?, visibility = ?, owner = ?, version = version + ?, updated_at = ? WHERE id = ?",
-            (clean["name"], clean["description"], clean["goal"], db.dumps(clean["spec"]), visibility, owner, 1 if changed else 0, db.now_ms(), row["id"]),
+            "UPDATE flows SET name = ?, description = ?, goal = ?, spec = ?, visibility = ?, owner = ?, version = ?, updated_at = ? WHERE id = ?",
+            (clean["name"], clean["description"], clean["goal"], db.dumps(clean["spec"]), visibility, owner, version, db.now_ms(), row["id"]),
         )
+        if changed:
+            if not conn.execute("SELECT 1 FROM flow_versions WHERE flow_id = ? AND version = ?", (row["id"], row["version"])).fetchone():
+                previous = {"name": row["name"], "description": row["description"], "goal": row["goal"], "spec": old_spec}
+                _versions().record(conn, row["id"], row["version"], previous, "", ["Earliest version kept."])
+            restored = payload.get("restored_from")
+            _versions().record(conn, row["id"], version, clean, payload.get("note") or "",
+                            _versions().diff(old_spec, row["goal"], clean["spec"], clean["goal"]), int(restored) if restored else None)
+        else:
+            _versions().touch(conn, row["id"], version, clean)
     return get_flow(row["id"])
 
 
@@ -120,6 +140,7 @@ def delete_flow(flow_ref: str) -> None:
     with db.connection() as conn:
         conn.execute("DELETE FROM schedules WHERE flow_id = ?", (row["id"],))
         conn.execute("DELETE FROM conversations WHERE flow_id = ?", (row["id"],))
+        conn.execute("DELETE FROM flow_versions WHERE flow_id = ?", (row["id"],))
         conn.execute("DELETE FROM flows WHERE id = ?", (row["id"],))
 
 
