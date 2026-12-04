@@ -1,0 +1,61 @@
+"""Paths and environment for a Cloudera AI project."""
+
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PREFIX = "AGENTFLOW_"
+
+
+def env(name: str, default: str = "") -> str:
+    return os.environ.get(PREFIX + name, default).strip()
+
+
+def env_int(name: str, default: int, low: int = 0, high: int = 1_000_000) -> int:
+    try:
+        return max(low, min(int(env(name, str(default))), high))
+    except ValueError:
+        return default
+
+
+def env_flag(name: str, default: bool = False) -> bool:
+    value = env(name, "on" if default else "off").lower()
+    return value not in ("off", "0", "false", "no", "")
+
+
+def data_dir() -> Path:
+    """Directory for the SQLite databases and saved settings."""
+    raw = env("DATA_DIR", "data") or "data"
+    path = Path(raw)
+    if not path.is_absolute():
+        path = ROOT / path
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def run_workers() -> int:
+    """Flow runs that may execute at the same time."""
+    return env_int("RUN_WORKERS", 4, 1, 64)
+
+
+def max_agent_steps() -> int:
+    """Upper bound on model calls one agent may make in a single step (tool-calling turns)."""
+    return env_int("MAX_AGENT_STEPS", 8, 1, 50)
+
+
+def allow_private_urls() -> bool:
+    """Whether the http_fetch tool and MCP servers may reach loopback and private networks."""
+    return env_flag("ALLOW_PRIVATE_URLS", False)
+
+
+def scheduler_enabled() -> bool:
+    return env_flag("SCHEDULER", True)
+
+
+def mcp_allowed_hosts() -> list[str]:
+    return [item.strip() for item in env("MCP_ALLOWED_HOSTS").split(",") if item.strip()]
+
+
+def run_retention_days() -> int:
+    """Days to keep runs, their steps and judgements. 0 keeps everything."""
+    return env_int("RUN_RETENTION_DAYS", 0, 0, 36500)

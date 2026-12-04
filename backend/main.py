@@ -1,0 +1,384 @@
+"""FastAPI application: JSON API, React UI, and the MCP endpoint."""
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import FileResponse, HTMLResponse
+
+from backend import (
+    accesslog, builtin_tools, designer, flows, mcp_servers, model_settings, model_test, runs, schedules, security, templates,
+)
+from backend.errors import BadRequest, Forbidden, NotFound
+from backend.mcp_server import mcp, transport_security
+from backend.security import oauth, routes as auth_routes
+from backend.security.middleware import PUBLIC_API, SecurityMiddleware
+from backend.settings import ROOT, run_retention_days, scheduler_enabled
+
+DIST = ROOT / "frontend" / "dist"
+log = logging.getLogger("agentflow")
+
+accesslog.install()
+
+# The MCP route is registered on this app, not mounted under a sub-path.
+# A Starlette Mount only matches /mcp/ (with a slash). MCP clients post to /mcp.
+mcp_app = mcp.streamable_http_app(
+    streamable_http_path="/mcp",
+    json_response=True,
+    stateless_http=True,
+    transport_security=transport_security(),
+    host="127.0.0.1",
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # A mounted Starlette app does not run its own lifespan. The session
+    # manager has to be started here or every MCP request fails.
+    _call_quietly(security.bootstrap)
+    _call_quietly(lambda: runs.purge(run_retention_days()))
+    if scheduler_enabled():
+        schedules.start()
+    async with mcp.session_manager.run():
+        yield
+    schedules.stop()
+
+
+API_DESCRIPTION = """REST API for AgentFlow: design agent flows, run and chat with them, schedule them, and read the judge's verdicts.
+
+**Signed in to AgentFlow in this browser?** Then everything on this page works with your own session, including writes.
+
+**External clients use an API token.** Press **Authorize** and paste the token (without the word Bearer). Make one on the
+app's **Access** page (choose the `api` audience), or `POST /api/auth/tokens`. From curl:
+
+    curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\
+         -d '{"input": "Summarise this week", "wait": true}' $APP_URL/api/flows/$FLOW/runs"""
+
+app = FastAPI(
+    title="AgentFlow",
+    description=API_DESCRIPTION,
+    lifespan=lifespan,
+    redirect_slashes=False,
+    docs_url=None,
+    swagger_ui_parameters={"persistAuthorization": True},
+)
+
+_CSRF_FOR_DOCS = """
+    window.__csrf = "";
+    fetch("api/auth/session", {credentials: "same-origin"}).then((r) => r.json()).then((s) => { window.__csrf = s.csrf || ""; }).catch(() => {});
+    const ui = SwaggerUIBundle({
+        requestInterceptor: (req) => {
+            if (window.__csrf && !/^(GET|HEAD|OPTIONS)$/i.test(req.method) && !req.headers["X-CSRF-Token"]) {
+                req.headers["X-CSRF-Token"] = window.__csrf;
+            }
+            return req;
+        },"""
+
+
+@app.get("/docs", include_in_schema=False)
+def docs() -> HTMLResponse:
+    page = get_swagger_ui_html(openapi_url="openapi.json", title="AgentFlow API", swagger_ui_parameters=app.swagger_ui_parameters).body.decode()
+    return HTMLResponse(page.replace("    const ui = SwaggerUIBundle({", _CSRF_FOR_DOCS, 1))
+
+
+def _openapi() -> dict:
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(title=app.title, version="0.1.0", description=app.description, routes=app.routes)
+    schema.setdefault("components", {})["securitySchemes"] = {
+        "BearerToken": {"type": "http", "scheme": "bearer", "description": "An API token (audience `api`) from the Access page."}
+    }
+    for path, item in schema.get("paths", {}).items():
+        if not path.startswith("/api/") or path in PUBLIC_API:
+            continue
+        for method, operation in item.items():
+            if method in ("get", "post", "put", "patch", "delete"):
+                operation["security"] = [{"BearerToken": []}]
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _openapi
+for route in mcp_app.routes:
+    app.router.routes.insert(0, route)
+app.add_middleware(SecurityMiddleware)
+app.include_router(auth_routes.router)
+app.include_router(oauth.router)
+
+
+def _call_quietly(func) -> None:
+    try:
+        func()
+    except Exception:
+        log.exception("Startup task failed")
+
+
+def _call(func):
+    try:
+        return func()
+    except BadRequest as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Forbidden as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+async def _threaded(func):
+    """Model and MCP calls block, so they run on a worker thread to keep the server responsive."""
+    return await run_in_threadpool(lambda: _call(func))
+
+
+def _source(payload: dict) -> str:
+    return payload.get("source") if payload.get("source") in ("ui", "test") else "api"
+
+
+# --- catalog -----------------------------------------------------------------------------------
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"status": "ok", "mcp_path": "/mcp", "scheduler": scheduler_enabled()}
+
+
+@app.get("/api/templates")
+def list_templates() -> dict:
+    return {"templates": templates.list_templates()}
+
+
+@app.get("/api/tools")
+def list_tools() -> dict:
+    """Built-in tools, registered MCP servers, and flows that can be used as tools."""
+    return {
+        "builtin": [tool.public() for tool in builtin_tools.BUILTINS.values()],
+        "mcp_servers": [server for server in mcp_servers.list_servers() if server["enabled"]],
+        "flows": [{"ref": f"flow:{item['id']}", "name": item["name"], "description": item["description"]} for item in flows.list_flows()],
+    }
+
+
+@app.get("/api/connect")
+def connect() -> dict:
+    return {
+        "mcp_path": "/mcp",
+        "transport": "streamable-http",
+        "tools": [
+            {"name": "list_flows", "description": "List the flows you can run."},
+            {"name": "describe_flow", "description": "Show a flow's goal, agents, tools and connections."},
+            {"name": "run_flow", "description": "Run a flow on a request and wait for its output, trace and judge verdicts."},
+            {"name": "get_run", "description": "Read a run started earlier."},
+            {"name": "rate_run", "description": "Thumbs up or down on a run."},
+        ],
+    }
+
+
+# --- models ------------------------------------------------------------------------------------
+
+@app.get("/api/models")
+def get_models() -> dict:
+    return model_settings.public(model_settings.load())
+
+
+@app.put("/api/models")
+def put_models(payload: dict) -> dict:
+    return _call(lambda: model_settings.save_update(payload))
+
+
+@app.post("/api/models/test")
+async def test_model(payload: dict) -> dict:
+    return await _threaded(lambda: model_test.run(str(payload.get("role") or ""), payload.get("settings") or {}))
+
+
+# --- flows -------------------------------------------------------------------------------------
+
+@app.get("/api/flows")
+def list_flows() -> dict:
+    return {"flows": flows.list_flows()}
+
+
+@app.post("/api/flows", status_code=201)
+def create_flow(payload: dict) -> dict:
+    return _call(lambda: flows.create_flow(payload))
+
+
+@app.post("/api/flows/validate")
+def validate_flow(payload: dict) -> dict:
+    return flows.validate(payload)
+
+
+@app.post("/api/flows/draft")
+async def draft_flow(payload: dict) -> dict:
+    return await _threaded(lambda: designer.draft(str(payload.get("description") or "")))
+
+
+@app.get("/api/flows/{flow_id}")
+def get_flow(flow_id: str) -> dict:
+    return _call(lambda: flows.get_flow(flow_id))
+
+
+@app.put("/api/flows/{flow_id}")
+def put_flow(flow_id: str, payload: dict) -> dict:
+    return _call(lambda: flows.update_flow(flow_id, payload))
+
+
+@app.patch("/api/flows/{flow_id}")
+def patch_flow(flow_id: str, payload: dict) -> dict:
+    return _call(lambda: flows.update_flow(flow_id, payload))
+
+
+@app.delete("/api/flows/{flow_id}", status_code=204)
+def delete_flow(flow_id: str) -> None:
+    _call(lambda: flows.delete_flow(flow_id))
+
+
+# --- runs and chat -----------------------------------------------------------------------------
+
+@app.post("/api/flows/{flow_id}/runs", status_code=201)
+async def start_run(flow_id: str, payload: dict) -> dict:
+    """Start a run. Returns at once with status queued, or with `"wait": true` when it finishes."""
+    return await _threaded(lambda: runs.start(flow_id, payload, _source(payload)))
+
+
+@app.get("/api/runs")
+def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: str = "", limit: int = 50, offset: int = 0) -> dict:
+    return _call(lambda: runs.list_runs(flow_id, status, source, verdict, limit, offset))
+
+
+@app.get("/api/runs/{run_id}")
+def get_run(run_id: str) -> dict:
+    return _call(lambda: runs.get_run(run_id))
+
+
+@app.post("/api/runs/{run_id}/cancel")
+def cancel_run(run_id: str) -> dict:
+    return _call(lambda: runs.cancel(run_id))
+
+
+@app.post("/api/runs/{run_id}/feedback")
+def rate_run(run_id: str, payload: dict) -> dict:
+    return _call(lambda: runs.rate(run_id, str(payload.get("rating") or ""), str(payload.get("comment") or "")))
+
+
+@app.post("/api/runs/{run_id}/judge")
+async def judge_run(run_id: str) -> dict:
+    return await _threaded(lambda: runs.rejudge(run_id))
+
+
+@app.get("/api/flows/{flow_id}/conversations")
+def list_conversations(flow_id: str) -> dict:
+    return _call(lambda: {"conversations": runs.list_conversations(flow_id)})
+
+
+@app.get("/api/conversations/{conversation_id}")
+def get_conversation(conversation_id: str) -> dict:
+    return _call(lambda: runs.get_conversation(conversation_id))
+
+
+@app.delete("/api/conversations/{conversation_id}", status_code=204)
+def delete_conversation(conversation_id: str) -> None:
+    _call(lambda: runs.delete_conversation(conversation_id))
+
+
+@app.get("/api/quality")
+def quality(flow_id: str = "", days: int = 30) -> dict:
+    return _call(lambda: runs.quality(flow_id, days))
+
+
+# --- schedules ---------------------------------------------------------------------------------
+
+@app.get("/api/schedules")
+def list_schedules(flow_id: str = "") -> dict:
+    return {"schedules": schedules.list_schedules(flow_id)}
+
+
+@app.get("/api/schedules/preview")
+def preview_schedule(cron: str = "", timezone: str = "UTC") -> dict:
+    return _call(lambda: schedules.preview(cron, timezone))
+
+
+@app.post("/api/schedules", status_code=201)
+def create_schedule(payload: dict) -> dict:
+    return _call(lambda: schedules.create(payload))
+
+
+@app.patch("/api/schedules/{schedule_id}")
+def update_schedule(schedule_id: str, payload: dict) -> dict:
+    return _call(lambda: schedules.update(schedule_id, payload))
+
+
+@app.delete("/api/schedules/{schedule_id}", status_code=204)
+def delete_schedule(schedule_id: str) -> None:
+    _call(lambda: schedules.delete(schedule_id))
+
+
+@app.post("/api/schedules/{schedule_id}/run")
+def run_schedule(schedule_id: str) -> dict:
+    return _call(lambda: schedules.run_now(schedule_id))
+
+
+# --- MCP servers (tools from elsewhere) --------------------------------------------------------
+
+@app.get("/api/mcp-servers")
+def list_mcp_servers() -> dict:
+    return {"servers": mcp_servers.list_servers()}
+
+
+@app.post("/api/mcp-servers", status_code=201)
+def create_mcp_server(payload: dict) -> dict:
+    return _call(lambda: mcp_servers.create(payload))
+
+
+@app.patch("/api/mcp-servers/{server_id}")
+def update_mcp_server(server_id: str, payload: dict) -> dict:
+    return _call(lambda: mcp_servers.update(server_id, payload))
+
+
+@app.delete("/api/mcp-servers/{server_id}", status_code=204)
+def delete_mcp_server(server_id: str) -> None:
+    _call(lambda: mcp_servers.delete(server_id))
+
+
+@app.post("/api/mcp-servers/{server_id}/test")
+async def test_mcp_server(server_id: str) -> dict:
+    return await _threaded(lambda: mcp_servers.test(server_id))
+
+
+@app.get("/api/mcp-servers/{server_id}/tools")
+async def mcp_server_tools(server_id: str) -> dict:
+    return await _threaded(lambda: {"tools": mcp_servers.list_tools(server_id)})
+
+
+# --- the UI ------------------------------------------------------------------------------------
+
+@app.get("/")
+def index():
+    page = DIST / "index.html"
+    if page.is_file():
+        return FileResponse(page)
+    return {"message": "AgentFlow API is running. Build frontend/ to serve the UI.", "mcp_path": "/mcp"}
+
+
+@app.get("/{asset_path:path}")
+def frontend(asset_path: str):
+    if asset_path.startswith("api") or asset_path == "mcp" or asset_path.startswith("mcp/"):
+        raise HTTPException(status_code=404, detail="Not found.")
+    candidate = _safe_file(asset_path)
+    if candidate is not None:
+        return FileResponse(candidate)
+    if "." in Path(asset_path).name:
+        raise HTTPException(status_code=404, detail="Not found.")
+    page = DIST / "index.html"
+    if page.is_file():
+        return FileResponse(page)
+    raise HTTPException(status_code=404, detail="Not found.")
+
+
+def _safe_file(asset_path: str) -> Path | None:
+    if not asset_path or ".." in asset_path.split("/"):
+        return None
+    candidate = (DIST / asset_path).resolve()
+    if not candidate.is_relative_to(DIST.resolve()):
+        return None
+    return candidate if candidate.is_file() else None
