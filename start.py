@@ -6,7 +6,10 @@ cell, where `__file__` does not exist and an event loop is already running.
 """
 
 import asyncio
+import importlib
+import importlib.util
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -33,7 +36,17 @@ os.chdir(ROOT)
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import uvicorn
+REQUIRED_MODULES = ("fastapi", "uvicorn", "boto3", "mcp", "openai", "httpx")
+
+
+def ensure_dependencies() -> None:
+    """Install requirements.txt into this interpreter if a module is missing, e.g. in a session that never ran the install job."""
+    missing = [name for name in REQUIRED_MODULES if importlib.util.find_spec(name) is None]
+    if not missing:
+        return
+    print(f"Missing {', '.join(missing)} in {sys.executable}. Installing requirements.txt into it.", flush=True)
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")])
+    importlib.invalidate_caches()
 
 
 def port() -> int:
@@ -45,6 +58,9 @@ def port() -> int:
 
 def main() -> "uvicorn.Server | None":
     chosen = port()
+    ensure_dependencies()
+    import uvicorn
+
     print(f"AgentFlow listening on http://127.0.0.1:{chosen}", flush=True)
     print(f"MCP endpoint http://127.0.0.1:{chosen}/mcp", flush=True)
     try:

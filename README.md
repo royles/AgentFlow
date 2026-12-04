@@ -72,6 +72,8 @@ python3 scripts/install.py
 
 This installs `requirements.txt` into the current Python. On Cloudera AI, the **Install Dependencies** job does the same.
 
+`start.py` also installs `requirements.txt` into the interpreter it runs in if a module is missing. If you see `ModuleNotFoundError: No module named 'uvicorn'` in a notebook or session, that session's Python has no dependencies. Run `python3 scripts/install.py` (or `%pip install -r requirements.txt`) in that same session, then restart it.
+
 ## Configure
 
 Copy the example and fill in what you need:
