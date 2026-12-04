@@ -54,16 +54,89 @@ The file is `<name>.agentflow.json`:
 
 API: `GET /api/flows/{id}/export?history=true`, `POST /api/flows/import/preview` and `POST /api/flows/import` with `{"document": …, "mcp_map": {}, "missing_tools": "error", "name": "", "history": true, "visibility": "private"}`.
 
-## Running on Cloudera AI
+## Setup
 
-1. Create a project from this repository. The **Install** job (`scripts/install.py`) installs `requirements.txt` into the project runtime; no virtualenv is created. `cdsw-build.sh` does the same for engine builds.
-2. Create an application with script `start.py` (the `.project-metadata.yaml` does this for AMP-style deployment). It serves everything on `127.0.0.1:$CDSW_APP_PORT`.
-3. Set environment variables in the project settings; `.env.example` lists them all. Set `AGENTFLOW_ADMIN_PASSWORD`, or read the generated one from the application log on first start.
-4. Choose models on the **Models** page: AWS Bedrock (Converse) or any OpenAI-compatible endpoint, including Cloudera AI Inference. The judge can use a different model from the agents.
+Requirements:
 
-Data lives in SQLite under `AGENTFLOW_DATA_DIR` (default `data/`). Runs execute in a worker pool inside the application (`AGENTFLOW_RUN_WORKERS`), and the scheduler runs in the same process.
+- Python 3.11 or newer. Install runs into the current interpreter; no virtualenv is created.
+- Node.js 20.19+ or 22.12+ and npm, only if you change the UI. The built UI (`frontend/dist`) is committed.
+- Optional: AWS credentials for Bedrock, or an OpenAI-compatible endpoint, for the models that agents use.
 
-For local development: `cd frontend && npm install && npm run build`, then `CDSW_APP_PORT=8090 python3 start.py`. `npm run dev` serves Vite on `127.0.0.1:$CDSW_APP_PORT` and proxies to `AGENTFLOW_API_URL`.
+## Install
+
+From the project folder:
+
+```bash
+python3 scripts/install.py
+```
+
+This installs `requirements.txt` into the current Python. On Cloudera AI, the **Install Dependencies** job does the same.
+
+## Configure
+
+Copy the example and fill in what you need:
+
+```bash
+cp .env.example .env
+```
+
+`start.py` reads settings from the process environment, not from `.env`, so export them before you start:
+
+```bash
+set -a; . ./.env; set +a
+```
+
+The settings that matter most:
+
+| Variable | Purpose |
+| --- | --- |
+| `AGENTFLOW_ADMIN_PASSWORD` | Password for the first admin, created on the first start. Blank prints a generated one to the log once. |
+| `AGENTFLOW_AUTH` | `on` (default). `off` disables sign-in; local development only. |
+| `AGENTFLOW_DATA_DIR` | Where the SQLite database and model settings are kept. Default `data/`. |
+| `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Bedrock. Leave the keys blank to use an instance or runtime role. |
+| `OPENAI_BASE_URL`, `OPENAI_API_KEY` | An OpenAI-compatible endpoint, such as Cloudera AI Inference. |
+
+Do not commit `.env`; it is in `.gitignore`.
+
+## Run
+
+```bash
+export CDSW_APP_PORT=8090
+python3 start.py
+```
+
+The app listens only on `127.0.0.1:$CDSW_APP_PORT` and serves:
+
+- the UI at `http://127.0.0.1:8090/`
+- the REST API, with docs at `/docs`
+- the MCP endpoint at `/mcp`
+
+Check it is up with `curl -s 127.0.0.1:8090/api/health`. Then sign in as `admin` with your admin password, go to **Models** and choose a model for agents and for the judge, and create a flow from a template or by describing one.
+
+### Developing the UI
+
+Run the API first (above), then in a second terminal:
+
+```bash
+cd frontend
+npm install
+CDSW_APP_PORT=5173 AGENTFLOW_API_URL=http://127.0.0.1:8090 npm run dev
+```
+
+Open `http://127.0.0.1:5173/`. The dev server proxies `/api`, `/mcp` and the OAuth routes to the API. When you are done, rebuild the committed UI:
+
+```bash
+cd frontend && npm run build
+```
+
+## Cloudera AI
+
+1. Create a project from this repository. `.project-metadata.yaml` declares the environment variables, the **Install Dependencies** job (`scripts/install.py`) and the application (`start.py`, 2 CPU, 4 GB).
+2. In the project settings, set the variables you need, at least `AGENTFLOW_ADMIN_PASSWORD`, and any AWS or OpenAI settings. Leave `CDSW_APP_PORT` to the platform.
+3. Open the application from the Applications page and sign in. Find the generated admin password in the application log only if you left `AGENTFLOW_ADMIN_PASSWORD` blank.
+4. Choose models on **Models**, as above.
+
+Use a single application instance per data directory. If you run a second instance on shared data, set `AGENTFLOW_SCHEDULER=off` on it so scheduled flows run once.
 
 ## Calling flows
 
