@@ -138,7 +138,7 @@ cd frontend && npm run build
 3. Open the application from the Applications page and sign in. Find the generated admin password in the application log only if you left `AGENTFLOW_ADMIN_PASSWORD` blank.
 4. Choose models on **Models**, as above.
 
-Use a single application instance per data directory. If you run a second instance on shared data, set `AGENTFLOW_SCHEDULER=off` on it so scheduled flows run once.
+Runs and judgements that a restart interrupts are marked failed on the next start, so you can run them again. Use a single application instance per data directory. If you run a second instance on shared data, set `AGENTFLOW_SCHEDULER=off` on it so scheduled flows run once.
 
 ## Calling flows
 

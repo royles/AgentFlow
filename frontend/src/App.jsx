@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from "react"
-import { api, setCsrf } from "./api"
+import { api, paths, peek, setCsrf } from "./api"
 import { Icon } from "./components"
 import Access from "./pages/Access"
 import Chat from "./pages/Chat"
@@ -12,7 +12,26 @@ import Runs from "./pages/Runs"
 import Schedules from "./pages/Schedules"
 import Tools from "./pages/Tools"
 
-const Designer = lazy(() => import("./pages/Designer"))
+const SIGNED_IN = "agentflow:signed-in"
+const loadDesigner = () => import("./pages/Designer")
+const Designer = lazy(loadDesigner)
+
+// Ask for what the first screen needs alongside the session check, rather than one after another.
+function prefetch(route) {
+  const quiet = (promise) => promise.catch(() => {})
+  quiet(api.listFlows())
+  const flowId = route.name === "home" ? localStorage.getItem("agentflow:last-flow") : route.id
+  if (flowId && (route.name === "chat" || route.name === "home")) {
+    quiet(api.getFlow(flowId))
+    quiet(api.listConversations(flowId))
+    if (route.params.chat) quiet(api.getConversation(route.params.chat))
+  }
+  if (route.name === "design") {
+    quiet(api.getFlow(route.id))
+    quiet(api.tools())
+    quiet(loadDesigner())
+  }
+}
 
 function readRoute() {
   const [hash, search = ""] = (window.location.hash.replace(/^#/, "") || "/").split("?")
@@ -34,9 +53,12 @@ export default function App() {
   const adopt = useCallback((reply) => {
     setCsrf(reply?.csrf)
     setSession(reply)
+    if (reply?.user || reply?.auth === false) localStorage.setItem(SIGNED_IN, "1")
+    else localStorage.removeItem(SIGNED_IN)
   }, [])
 
   useEffect(() => {
+    if (localStorage.getItem(SIGNED_IN)) prefetch(readRoute())
     api
       .session()
       .then(adopt)
@@ -53,8 +75,8 @@ export default function App() {
 
 function Workspace({ user, auth, onSignOut }) {
   const [route, setRoute] = useState(readRoute)
-  const [flows, setFlows] = useState([])
-  const [loaded, setLoaded] = useState(false)
+  const [flows, setFlows] = useState(() => peek(paths.flows)?.flows || [])
+  const [loaded, setLoaded] = useState(() => Boolean(peek(paths.flows)))
   const admin = user.roles.includes("admin")
 
   const refresh = useCallback(
@@ -73,6 +95,11 @@ function Workspace({ user, auth, onSignOut }) {
     window.addEventListener("hashchange", onChange)
     return () => window.removeEventListener("hashchange", onChange)
   }, [refresh])
+
+  useEffect(() => {
+    const idle = window.requestIdleCallback || ((work) => setTimeout(work, 1500))
+    idle(() => loadDesigner().catch(() => {}))
+  }, [])
 
   useEffect(() => {
     if (route.name !== "home" || !loaded || flows.length === 0) return
@@ -145,7 +172,7 @@ function Workspace({ user, auth, onSignOut }) {
         </nav>
       </aside>
       <div className="stage">
-        {route.name === "chat" ? <Chat key={route.id} id={route.id} canEdit={Boolean(flow?.can_edit)} params={route.params} /> : null}
+        {route.name === "chat" ? <Chat key={route.id} id={route.id} summary={flow} canEdit={Boolean(flow?.can_edit)} params={route.params} /> : null}
         {route.name === "design" ? (
           <Suspense fallback={<main className="page muted">Loading the designer…</main>}>
             <Designer key={route.id} id={route.id} admin={admin} onChange={refresh} />

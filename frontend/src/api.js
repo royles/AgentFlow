@@ -7,7 +7,10 @@ async function request(path, options = {}) {
   const headers = { ...(options.headers || {}), "Content-Type": "application/json" }
   if (csrf && options.method && options.method !== "GET") headers["X-CSRF-Token"] = csrf
   const response = await fetch(path, { ...options, headers, credentials: "same-origin" })
-  if (response.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event("agentflow:signed-out"))
+  if (response.status === 401 && !path.startsWith("/api/auth/")) {
+    forget()
+    window.dispatchEvent(new Event("agentflow:signed-out"))
+  }
   if (response.status === 204) return null
   const text = await response.text()
   let body = null
@@ -27,6 +30,39 @@ function errorMessage(body, fallback) {
   return fallback
 }
 
+// Pages ask for the same data at once (the shell, the page and prefetches), so a GET already on
+// its way is shared. The last reply to each GET is kept so a page can show it while it refreshes.
+const inflight = new Map()
+const recent = new Map()
+
+function get(path) {
+  if (inflight.has(path)) return inflight.get(path)
+  const promise = request(path)
+    .then((body) => {
+      recent.set(path, body)
+      return body
+    })
+    .finally(() => inflight.delete(path))
+  inflight.set(path, promise)
+  return promise
+}
+
+export const peek = (path) => recent.get(path)
+export const forget = () => recent.clear()
+const remember = (path) => (body) => {
+  recent.set(path, body)
+  return body
+}
+
+const enc = encodeURIComponent
+export const paths = {
+  flows: "/api/flows",
+  flow: (id) => `/api/flows/${enc(id)}`,
+  conversations: (flowId) => `/api/flows/${enc(flowId)}/conversations`,
+  conversation: (id) => `/api/conversations/${id}`,
+  tools: "/api/tools",
+}
+
 const json = (method, payload) => ({ method, body: JSON.stringify(payload) })
 const query = (params) => {
   const clean = Object.fromEntries(Object.entries(params || {}).filter(([, value]) => value !== "" && value !== undefined && value !== null))
@@ -37,18 +73,18 @@ const query = (params) => {
 export const api = {
   health: () => request("/api/health"),
   templates: () => request("/api/templates"),
-  tools: () => request("/api/tools"),
+  tools: () => get(paths.tools),
   connect: () => request("/api/connect"),
 
   getModels: () => request("/api/models"),
   saveModels: (payload) => request("/api/models", json("PUT", payload)),
   testModel: (role, settings) => request("/api/models/test", json("POST", { role, settings })),
 
-  listFlows: () => request("/api/flows"),
-  getFlow: (id) => request(`/api/flows/${encodeURIComponent(id)}`),
+  listFlows: () => get(paths.flows),
+  getFlow: (id) => get(paths.flow(id)),
   createFlow: (payload) => request("/api/flows", json("POST", payload)),
-  updateFlow: (id, payload) => request(`/api/flows/${encodeURIComponent(id)}`, json("PUT", payload)),
-  patchFlow: (id, payload) => request(`/api/flows/${encodeURIComponent(id)}`, json("PATCH", payload)),
+  updateFlow: (id, payload) => request(`/api/flows/${encodeURIComponent(id)}`, json("PUT", payload)).then(remember(paths.flow(id))),
+  patchFlow: (id, payload) => request(`/api/flows/${encodeURIComponent(id)}`, json("PATCH", payload)).then(remember(paths.flow(id))),
   deleteFlow: (id) => request(`/api/flows/${encodeURIComponent(id)}`, { method: "DELETE" }),
   validateFlow: (spec) => request("/api/flows/validate", json("POST", { spec })),
   draftFlow: (description) => request("/api/flows/draft", json("POST", { description })),
@@ -63,12 +99,13 @@ export const api = {
   startRun: (flowId, payload) => request(`/api/flows/${encodeURIComponent(flowId)}/runs`, json("POST", { source: "ui", ...payload })),
   listRuns: (params) => request(`/api/runs${query(params)}`),
   getRun: (id) => request(`/api/runs/${id}`),
+  getRuns: (ids, signal) => request(`/api/runs/batch${query({ ids: ids.join(",") })}`, { signal }),
   cancelRun: (id) => request(`/api/runs/${id}/cancel`, { method: "POST" }),
   rateRun: (id, rating, comment) => request(`/api/runs/${id}/feedback`, json("POST", { rating, comment })),
   judgeRun: (id) => request(`/api/runs/${id}/judge`, { method: "POST" }),
 
-  listConversations: (flowId) => request(`/api/flows/${encodeURIComponent(flowId)}/conversations`),
-  getConversation: (id) => request(`/api/conversations/${id}`),
+  listConversations: (flowId) => get(paths.conversations(flowId)),
+  getConversation: (id) => get(paths.conversation(id)),
   deleteConversation: (id) => request(`/api/conversations/${id}`, { method: "DELETE" }),
 
   quality: (params) => request(`/api/quality${query(params)}`),
@@ -89,7 +126,7 @@ export const api = {
 
   session: () => request("/api/auth/session"),
   login: (username, password) => request("/api/auth/login", json("POST", { username, password })),
-  logout: () => request("/api/auth/logout", { method: "POST" }),
+  logout: () => request("/api/auth/logout", { method: "POST" }).finally(forget),
   changePassword: (current, next) => request("/api/auth/password", json("POST", { current, new: next })),
   users: () => request("/api/auth/users"),
   createUser: (payload) => request("/api/auth/users", json("POST", payload)),

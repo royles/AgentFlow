@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { api } from "../api"
+import { api, paths, peek } from "../api"
 import { Icon, Text, Verdict, ago, duration } from "../components"
 import Trace from "./Trace"
 
 const busy = (run) => run.status === "queued" || run.status === "running"
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// Stop watching a judge that has not answered in this long; the run's page can judge it again.
+const JUDGE_PATIENCE_MS = 5 * 60 * 1000
 const judging = (run) =>
   run.status === "done" &&
   ((run.judgement && run.judgement.pending) || (run.steps || []).some((step) => step.judgement && step.judgement.pending))
 
-export default function Chat({ id, canEdit, params }) {
-  const [flow, setFlow] = useState(null)
+export default function Chat({ id, summary, canEdit, params }) {
+  const [flow, setFlow] = useState(() => peek(paths.flow(id)) || null)
   const [error, setError] = useState("")
-  const [turns, setTurns] = useState([])
+  const [turns, setTurns] = useState(() => (params.chat && peek(paths.conversation(params.chat))?.runs) || [])
   const [conversation, setConversation] = useState(params.chat || "")
-  const [history, setHistory] = useState([])
+  const [history, setHistory] = useState(() => peek(paths.conversations(id))?.conversations || [])
   const [showHistory, setShowHistory] = useState(false)
   const [text, setText] = useState("")
   const [selected, setSelected] = useState("")
@@ -46,18 +49,33 @@ export default function Chat({ id, canEdit, params }) {
       .catch((err) => setError(err.message))
   }, [params.chat])
 
-  const pending = turns.filter((run) => busy(run) || judging(run)).map((run) => run.id).join(",")
+  // One request at a time for every unfinished turn, so watching never crowds out other requests.
+  const pending = turns
+    .filter((run) => !run.sending && (busy(run) || judging(run)))
+    .map((run) => run.id)
+    .join(",")
   useEffect(() => {
     if (!pending) return
-    const timer = setInterval(() => {
-      for (const runId of pending.split(",")) {
-        api
-          .getRun(runId)
-          .then((run) => setTurns((current) => current.map((item) => (item.id === run.id ? run : item))))
-          .catch(() => {})
+    const controller = new AbortController()
+    const started = Date.now()
+    let delay = 400
+    ;(async () => {
+      while (!controller.signal.aborted) {
+        await sleep(delay)
+        if (controller.signal.aborted) return
+        try {
+          const reply = await api.getRuns(pending.split(","), controller.signal)
+          const byId = Object.fromEntries(reply.runs.map((run) => [run.id, run]))
+          setTurns((current) => current.map((item) => byId[item.id] || item))
+          const running = reply.runs.some(busy)
+          if (!running && Date.now() - started > JUDGE_PATIENCE_MS) return
+          delay = running ? 700 : 2000
+        } catch {
+          delay = Math.min(delay * 2, 10000)
+        }
       }
-    }, 1000)
-    return () => clearInterval(timer)
+    })()
+    return () => controller.abort()
   }, [pending])
 
   useEffect(() => {
@@ -70,16 +88,20 @@ export default function Chat({ id, canEdit, params }) {
     if (!message || sending) return
     setSending(true)
     setError("")
+    const placeholder = { id: `sending-${Date.now()}`, input: message, status: "queued", steps: [], sending: true }
+    setText("")
+    setTurns((current) => [...current, placeholder])
     try {
       const run = await api.startRun(id, { input: message, conversation_id: conversation || undefined })
-      setText("")
-      setTurns((current) => [...current, run])
+      setTurns((current) => current.map((item) => (item.id === placeholder.id ? run : item)))
       setSelected(run.id)
       if (!conversation) {
         setConversation(run.conversation_id)
         loadHistory()
       }
     } catch (err) {
+      setTurns((current) => current.filter((item) => item.id !== placeholder.id))
+      setText((current) => current || message)
       setError(err.message)
     } finally {
       setSending(false)
@@ -110,9 +132,10 @@ export default function Chat({ id, canEdit, params }) {
     setTurns((current) => current.map((item) => (item.id === run.id ? run : item)))
   }
 
-  const current = turns.find((run) => run.id === selected)
+  const current = turns.find((run) => run.id === selected && !run.sending)
+  const shown = flow || (summary ? { ...summary, spec: null } : null)
 
-  if (!flow) {
+  if (!shown) {
     return <main className="page">{error ? <p className="banner">{error}</p> : <p className="muted">Loading…</p>}</main>
   }
 
@@ -121,8 +144,8 @@ export default function Chat({ id, canEdit, params }) {
       <section className="chat-main">
         <header className="chat-head">
           <div>
-            <h1>{flow.name}</h1>
-            <p>{flow.description || flow.goal}</p>
+            <h1>{shown.name}</h1>
+            <p>{shown.description || shown.goal}</p>
           </div>
           <div className="row">
             <div className="history-wrap">
@@ -154,17 +177,17 @@ export default function Chat({ id, canEdit, params }) {
             <button type="button" className="ghost" onClick={newChat}>
               <Icon name="plus" /> New chat
             </button>
-            <a className="button ghost" href={`#/schedules?flow=${flow.id}`}>
+            <a className="button ghost" href={`#/schedules?flow=${shown.id}`}>
               <Icon name="calendar" /> Schedule
             </a>
-            <a className="button secondary" href={`#/flow/${flow.id}/design`}>
+            <a className="button secondary" href={`#/flow/${shown.id}/design`}>
               <Icon name="edit" /> {canEdit ? "Design" : "View design"}
             </a>
           </div>
         </header>
         <div className="thread" ref={thread}>
           <div className="thread-inner">
-            {turns.length === 0 ? <Welcome flow={flow} onPick={(value) => setText(value)} /> : null}
+            {turns.length === 0 ? <Welcome flow={shown} /> : null}
             {turns.map((run) => (
               <Turn key={run.id} run={run} active={run.id === selected} onTrace={() => setSelected(run.id === selected ? "" : run.id)} onUpdate={update} />
             ))}
@@ -177,7 +200,7 @@ export default function Chat({ id, canEdit, params }) {
               ref={input}
               rows={1}
               value={text}
-              placeholder={`Ask ${flow.name}…`}
+              placeholder={`Ask ${shown.name}…`}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) send(event)
@@ -199,7 +222,9 @@ export default function Chat({ id, canEdit, params }) {
 }
 
 function Welcome({ flow }) {
-  const agents = (flow.spec?.nodes || []).filter((node) => node.type === "agent")
+  const agents = flow.spec
+    ? flow.spec.nodes.filter((node) => node.type === "agent")
+    : (flow.agents || []).map((name) => ({ id: name, data: { name, role: "" } }))
   return (
     <div className="empty-state">
       <h2>{flow.name}</h2>
@@ -234,10 +259,14 @@ function Turn({ run, active, onTrace, onUpdate }) {
               <span />
               <span />
             </div>
-            <span className="muted">{working.length ? `${working.join(", ")} working…` : run.status === "queued" ? "Queued…" : "Starting…"}</span>
-            <button type="button" className="ghost small" onClick={() => api.cancelRun(run.id).catch(() => {})}>
-              <Icon name="stop" size={12} /> Stop
-            </button>
+            <span className="muted">
+              {run.sending ? "Sending…" : working.length ? `${working.join(", ")} working…` : run.status === "queued" ? "Queued…" : "Starting…"}
+            </span>
+            {run.sending ? null : (
+              <button type="button" className="ghost small" onClick={() => api.cancelRun(run.id).catch(() => {})}>
+                <Icon name="stop" size={12} /> Stop
+              </button>
+            )}
           </div>
         ) : null}
         {run.status === "done" ? (
@@ -246,7 +275,7 @@ function Turn({ run, active, onTrace, onUpdate }) {
           </div>
         ) : null}
         {run.status === "failed" || run.status === "cancelled" ? <p className="banner">{run.error || run.status}</p> : null}
-        <div className="turn-meta">
+        <div className="turn-meta" hidden={run.sending}>
           <Verdict judgement={run.judgement} compact />
           <button type="button" className={`ghost small${active ? " on" : ""}`} onClick={onTrace}>
             <Icon name="flow" size={13} /> Trace · {(run.steps || []).length} step{(run.steps || []).length === 1 ? "" : "s"}

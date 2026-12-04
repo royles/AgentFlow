@@ -6,6 +6,23 @@ import Trace from "./Trace"
 
 const PAGE = 50
 
+// Polls one after another, never overlapping, so a slow reply cannot pile requests up.
+function usePoll(active, load, every) {
+  useEffect(() => {
+    if (!active) return
+    let stop = false
+    ;(async () => {
+      while (!stop) {
+        await new Promise((resolve) => setTimeout(resolve, every))
+        if (!stop) await load()
+      }
+    })()
+    return () => {
+      stop = true
+    }
+  }, [active, load, every])
+}
+
 export default function Runs({ id, flows, params }) {
   return id ? <RunDetail id={id} /> : <RunList flows={flows} params={params} />
 }
@@ -30,11 +47,7 @@ function RunList({ flows, params }) {
   }, [load])
 
   const live = reply.runs.some((run) => run.status === "queued" || run.status === "running")
-  useEffect(() => {
-    if (!live) return
-    const timer = setInterval(load, 2000)
-    return () => clearInterval(timer)
-  }, [live, load])
+  usePoll(live, load, 2000)
 
   const set = (key) => (event) => {
     setOffset(0)
@@ -166,11 +179,7 @@ function RunDetail({ id }) {
       run.status === "running" ||
       run.judgement?.pending ||
       (run.steps || []).some((step) => step.judgement?.pending))
-  useEffect(() => {
-    if (!pending) return
-    const timer = setInterval(load, 1000)
-    return () => clearInterval(timer)
-  }, [pending, load])
+  usePoll(Boolean(pending), load, 1000)
 
   async function rejudge() {
     setJudging(true)
