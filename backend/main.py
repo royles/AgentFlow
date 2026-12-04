@@ -10,9 +10,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, builtin_tools, designer, flows, mcp_servers, model_settings, model_test, runs, schedules, security, templates, transfer, versions,
+    accesslog, builtin_tools, designer, executor, flows, mcp_servers, model_settings, model_test, runs, schedules, security, templates, transfer, versions,
 )
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
@@ -41,6 +42,7 @@ async def lifespan(_app: FastAPI):
     # A mounted Starlette app does not run its own lifespan. The session
     # manager has to be started here or every MCP request fails.
     _call_quietly(security.bootstrap)
+    _call_quietly(executor.recover)
     _call_quietly(lambda: runs.purge(run_retention_days()))
     if scheduler_enabled():
         schedules.start()
@@ -107,6 +109,22 @@ app.openapi = _openapi
 for route in mcp_app.routes:
     app.router.routes.insert(0, route)
 app.add_middleware(SecurityMiddleware)
+
+
+class CompressMiddleware:
+    """Gzip the UI and API. MCP is left alone: its streams must reach clients as they are written."""
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1024)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not scope["path"].startswith("/mcp"):
+            return await self.gzip(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(CompressMiddleware)
 app.include_router(auth_routes.router)
 app.include_router(oauth.router)
 
@@ -289,6 +307,11 @@ def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: st
     return _call(lambda: runs.list_runs(flow_id, status, source, verdict, limit, offset))
 
 
+@app.get("/api/runs/batch")
+def get_runs(ids: str = "") -> dict:
+    return _call(lambda: {"runs": runs.get_runs(ids.split(","))})
+
+
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: str) -> dict:
     return _call(lambda: runs.get_run(run_id))
@@ -395,11 +418,14 @@ async def mcp_server_tools(server_id: str) -> dict:
 
 # --- the UI ------------------------------------------------------------------------------------
 
+NO_CACHE = {"Cache-Control": "no-cache"}
+IMMUTABLE = {"Cache-Control": "public, max-age=31536000, immutable"}
+
 @app.get("/")
 def index():
     page = DIST / "index.html"
     if page.is_file():
-        return FileResponse(page)
+        return FileResponse(page, headers=NO_CACHE)
     return {"message": "AgentFlow API is running. Build frontend/ to serve the UI.", "mcp_path": "/mcp"}
 
 
@@ -409,12 +435,14 @@ def frontend(asset_path: str):
         raise HTTPException(status_code=404, detail="Not found.")
     candidate = _safe_file(asset_path)
     if candidate is not None:
-        return FileResponse(candidate)
+        # Built assets have a content hash in their names, so browsers may keep them for good.
+        cache = IMMUTABLE if asset_path.startswith("assets/") else {"Cache-Control": "public, max-age=3600"}
+        return FileResponse(candidate, headers=cache)
     if "." in Path(asset_path).name:
         raise HTTPException(status_code=404, detail="Not found.")
     page = DIST / "index.html"
     if page.is_file():
-        return FileResponse(page)
+        return FileResponse(page, headers=NO_CACHE)
     raise HTTPException(status_code=404, detail="Not found.")
 
 

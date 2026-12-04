@@ -49,6 +49,23 @@ def get_run(run_id: str) -> dict:
     return _run(row, steps)
 
 
+def get_runs(ids: list[str]) -> list[dict]:
+    """Several runs in one call, for pages that watch the runs they show. Unknown ids are left out."""
+    ids = list(dict.fromkeys(item for item in ids if item))[:50]
+    if not ids:
+        return []
+    where, params = _mine_sql()
+    marks = ", ".join("?" * len(ids))
+    with db.connection() as conn:
+        rows = conn.execute(f"SELECT * FROM runs WHERE id IN ({marks}) AND {where}", (*ids, *params)).fetchall()
+        steps = conn.execute(f"SELECT * FROM steps WHERE run_id IN ({marks}) ORDER BY started_at, rowid", ids).fetchall()
+    by_run: dict[str, list] = {}
+    for step in steps:
+        by_run.setdefault(step["run_id"], []).append(step)
+    found = {row["id"]: _run(row, by_run.get(row["id"], [])) for row in rows}
+    return [found[item] for item in ids if item in found]
+
+
 def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: str = "", limit: int = 50, offset: int = 0) -> dict:
     where, params = _mine_sql()
     clauses, values = [where], list(params)

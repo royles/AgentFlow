@@ -95,6 +95,25 @@ def create_run(flow: dict, text: str, source: str, conversation_id: str = "", sc
     return {"id": run_id, "status": "queued"}
 
 
+def recover() -> int:
+    """Runs and judgements left unfinished by a restart can never finish. Mark them, so nothing waits on them forever."""
+    stamp = db.now_ms()
+    pending = "CASE WHEN json_valid(judgement) THEN json_extract(judgement, '$.pending') END = 1"
+    lost = db.dumps({"error": "Interrupted: AgentFlow restarted before the judge finished.", "judged_at": stamp})
+    with db.connection() as conn:
+        count = conn.execute(
+            "UPDATE runs SET status = 'failed', error = 'Interrupted: AgentFlow restarted before this run finished.', finished_at = ? "
+            "WHERE status IN ('queued', 'running')",
+            (stamp,),
+        ).rowcount
+        conn.execute("UPDATE steps SET status = 'cancelled', finished_at = ? WHERE status = 'running'", (stamp,))
+        conn.execute(f"UPDATE runs SET judgement = ? WHERE {pending}", (lost,))
+        conn.execute(f"UPDATE steps SET judgement = ? WHERE {pending}", (lost,))
+    if count:
+        log.warning("Marked %d runs interrupted by a restart as failed", count)
+    return count
+
+
 def submit(run_id: str) -> Future:
     """Execute on the run pool, as the current user."""
     context = contextvars.copy_context()

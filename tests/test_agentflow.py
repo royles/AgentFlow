@@ -390,5 +390,38 @@ class AppTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
 
 
+    def test_restart_marks_unfinished_runs_and_judgements(self):
+        from backend import executor
+
+        run = self.run_flow(self.flow("assistant")["id"], "What is 2 + 2?")
+        with db.connection() as conn:
+            conn.execute("UPDATE runs SET status = 'running', judgement = ? WHERE id = ?", (json.dumps({"pending": True}), run["id"]))
+            conn.execute("UPDATE steps SET status = 'running', judgement = ? WHERE run_id = ?", (json.dumps({"pending": True}), run["id"]))
+        self.assertGreaterEqual(executor.recover(), 1)
+        reply = self.admin.get("/api/runs/batch", params={"ids": f"{run['id']},run_missing"}).json()
+        self.assertEqual([item["id"] for item in reply["runs"]], [run["id"]])
+        after = reply["runs"][0]
+        self.assertEqual(after["status"], "failed")
+        self.assertIn("Interrupted", after["error"])
+        self.assertIn("Interrupted", after["judgement"]["error"])
+        self.assertEqual(after["steps"][0]["status"], "cancelled")
+        self.assertIn("Interrupted", after["steps"][0]["judgement"]["error"])
+        make_user("chris", ["ux", "api", "mcp"])
+        chris = login(self.app.url, "chris")
+        try:
+            self.assertEqual(chris.get("/api/runs/batch", params={"ids": run["id"]}).json()["runs"], [])
+        finally:
+            chris.close()
+
+    def test_ui_is_compressed_and_assets_are_cached(self):
+        page = self.admin.get("/")
+        self.assertEqual(page.headers.get("cache-control"), "no-cache")
+        script = next(part.split('"')[0] for part in page.text.split('src="')[1:] if "assets/" in part)
+        asset = self.admin.get("/" + script.lstrip("./"), headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(asset.status_code, 200)
+        self.assertEqual(asset.headers.get("content-encoding"), "gzip")
+        self.assertIn("immutable", asset.headers.get("cache-control", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
