@@ -1,0 +1,95 @@
+name: AgentFlow
+description: >
+  Cloudera AI application for agent flows. Design teams of agents that pass work
+  along, consult each other and call tools (built in, MCP servers, other flows);
+  chat with them, schedule them, and call them over REST or MCP. A judge scores
+  every agent and every answer against the flow's goal and the original request.
+author: Christopher Royles
+specification_version: "1.0"
+prototype_version: "0.1"
+date: "2026-12-04"
+
+environment_variables:
+  AGENTFLOW_DATA_DIR:
+    default: "data"
+    description: Directory for the SQLite database and saved model settings.
+    required: false
+  AGENTFLOW_ADMIN_PASSWORD:
+    default: ""
+    description: >
+      Password for the first admin user, created on the first start. Leave empty to
+      have one generated and printed to the application log once. Change it after signing in.
+    required: false
+  AGENTFLOW_AUTH:
+    default: "on"
+    description: Sign-in for the web app, REST API and MCP. Set off only for local development.
+    required: false
+  AWS_ACCESS_KEY_ID:
+    default: ""
+    description: Optional AWS access key for Bedrock. Leave empty to use the runtime role.
+    required: false
+  AWS_SECRET_ACCESS_KEY:
+    default: ""
+    description: Optional AWS secret key for Bedrock.
+    required: false
+  AWS_SESSION_TOKEN:
+    default: ""
+    description: Optional session token for temporary AWS credentials.
+    required: false
+  AWS_REGION:
+    default: "us-east-1"
+    description: Default AWS region when the Models page does not set one.
+    required: false
+  OPENAI_API_KEY:
+    default: ""
+    description: Optional fallback API key for the OpenAI client API. The Models page can set one instead.
+    required: false
+  OPENAI_BASE_URL:
+    default: ""
+    description: Optional fallback base URL for an OpenAI-compatible server, such as Cloudera AI Inference. Leave empty for api.openai.com.
+    required: false
+  AGENTFLOW_RUN_WORKERS:
+    default: "4"
+    description: Flow runs executed at the same time. Further runs wait in a queue.
+    required: false
+  AGENTFLOW_SCHEDULER:
+    default: "on"
+    description: Run scheduled flows. Set off on a second instance that shares the data directory.
+    required: false
+  AGENTFLOW_MCP_ALLOWED_HOSTS:
+    default: ""
+    description: >
+      Comma-separated Host headers allowed to call the MCP endpoint.
+      Loopback is always allowed. On Cloudera AI, leave this empty to accept
+      the application hostname assigned by the platform.
+    required: false
+
+runtimes:
+  - editor: Workbench
+    kernel: Python 3.11
+    edition: Standard
+
+tasks:
+  - type: create_job
+    name: Install Dependencies
+    entity_label: install_dependencies
+    script: scripts/install.py
+    kernel: python3
+    cpu: 1
+    memory: 2
+
+  - type: run_job
+    entity_label: install_dependencies
+
+  - type: start_application
+    name: AgentFlow
+    description: >
+      Agent flow designer, chat, REST API and MCP server. Binds to 127.0.0.1 and
+      CDSW_APP_PORT. Agents call the MCP endpoint at /mcp.
+    entity_label: agentflow
+    subdomain: agentflow
+    script: start.py
+    kernel: python3
+    cpu: 2
+    memory: 4
+    static_subdomain: true
