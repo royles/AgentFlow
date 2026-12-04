@@ -44,6 +44,11 @@ const ICONS = {
   edit: "M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4",
   refresh: "M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5",
   layout: "M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z",
+  undo: "M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3",
+  redo: "M15 14l5-5-5-5M20 9H9a5 5 0 000 10h3",
+  download: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  upload: "M12 15V3M7 8l5-5 5 5M5 21h14",
+  eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 100-6 3 3 0 000 6z",
 }
 
 export function Icon({ name, size = 16 }) {

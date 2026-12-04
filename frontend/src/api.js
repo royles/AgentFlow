@@ -52,6 +52,13 @@ export const api = {
   deleteFlow: (id) => request(`/api/flows/${encodeURIComponent(id)}`, { method: "DELETE" }),
   validateFlow: (spec) => request("/api/flows/validate", json("POST", { spec })),
   draftFlow: (description) => request("/api/flows/draft", json("POST", { description })),
+  listVersions: (id) => request(`/api/flows/${encodeURIComponent(id)}/versions`),
+  getVersion: (id, version) => request(`/api/flows/${encodeURIComponent(id)}/versions/${version}`),
+  compareVersions: (id, older, newer) => request(`/api/flows/${encodeURIComponent(id)}/versions/compare${query({ older, newer })}`),
+  restoreVersion: (id, version, note) => request(`/api/flows/${encodeURIComponent(id)}/versions/${version}/restore`, json("POST", { note })),
+  exportFlow: (id, history) => request(`/api/flows/${encodeURIComponent(id)}/export${query({ history: history ? "true" : "false" })}`),
+  previewImport: (payload) => request("/api/flows/import/preview", json("POST", payload)),
+  importFlow: (payload) => request("/api/flows/import", json("POST", payload)),
 
   startRun: (flowId, payload) => request(`/api/flows/${encodeURIComponent(flowId)}/runs`, json("POST", { source: "ui", ...payload })),
   listRuns: (params) => request(`/api/runs${query(params)}`),

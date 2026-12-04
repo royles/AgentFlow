@@ -16,7 +16,7 @@ import {
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import { api } from "../api"
-import { Field, Icon, Sharing } from "../components"
+import { Field, Icon, Sharing, ago, pct } from "../components"
 
 const ARROW = { type: MarkerType.ArrowClosed, width: 18, height: 18 }
 const AGENT_DEFAULTS = {
@@ -179,6 +179,30 @@ function layout(nodes, edges) {
   return nodes.map((node) => ({ ...node, position: positions[node.id] || node.position }))
 }
 
+// The parts of the canvas that undo and redo track: not selection, size or dragging state.
+function snapshotOf(nodes, edges, meta) {
+  return JSON.stringify({
+    nodes: nodes.map(({ id, type, position, data, deletable }) => ({ id, type, position, data, deletable })),
+    edges: edges.map(({ id, source, target, sourceHandle, targetHandle, label, data, markerEnd }) => ({ id, source, target, sourceHandle, targetHandle, label, data, markerEnd })),
+    meta,
+  })
+}
+
+const slug = (text) => (text || "flow").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "flow"
+
+export async function downloadFlow(id, name, history) {
+  const doc = await api.exportFlow(id, history)
+  const url = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }))
+  const link = document.createElement("a")
+  link.href = url
+  link.download = `${slug(name)}.agentflow.json`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+const TEXT_INPUT = (target) =>
+  target?.isContentEditable || target?.tagName === "TEXTAREA" || (target?.tagName === "INPUT" && !["checkbox", "radio", "range", "button"].includes(target.type))
+
 export default function Designer(props) {
   return (
     <ReactFlowProvider>
@@ -199,13 +223,23 @@ function DesignerInner({ id, admin, onChange }) {
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [saving, setSaving] = useState(false)
+  const [note, setNote] = useState("")
+  const [tab, setTab] = useState("inspect")
+  const [viewing, setViewing] = useState(null)
+  const [oldNodes, setOldNodes, onOldNodesChange] = useNodesState([])
+  const [oldEdges, setOldEdges] = useEdgesState([])
+  const history = useRef({ past: [], future: [], current: null })
+  const [, setTick] = useState(0)
   const { screenToFlowPosition, fitView } = useReactFlow()
   const canvas = useRef(null)
 
   const editable = Boolean(flow?.can_edit)
+  const editing = editable && !viewing
 
+  // Saving keeps the undo history; the saved state becomes the new starting point.
   const adopt = useCallback(
     (next) => {
+      history.current.current = null
       setFlow(next)
       const view = toView(next.spec, next.can_edit)
       setNodes(view.nodes)
@@ -218,6 +252,8 @@ function DesignerInner({ id, admin, onChange }) {
   )
 
   useEffect(() => {
+    history.current = { past: [], future: [], current: null }
+    setViewing(null)
     api.getFlow(id).then(adopt).catch((err) => setError(err.message))
     api.tools().then(setCatalog).catch(() => {})
     if (admin) api.users().then((reply) => setUsers(reply.users)).catch(() => {})
@@ -243,8 +279,84 @@ function DesignerInner({ id, admin, onChange }) {
     return () => window.removeEventListener("beforeunload", warn)
   }, [dirty])
 
-  const selectedNode = nodes.find((node) => node.selected)
-  const selectedEdge = !selectedNode ? edges.find((edge) => edge.selected) : null
+  const snapshot = useMemo(() => (meta ? snapshotOf(nodes, edges, meta) : ""), [nodes, edges, meta])
+
+  // Changes are grouped: one undo step per pause of 400 ms, so a drag or a typed word is one step.
+  useEffect(() => {
+    const h = history.current
+    if (!snapshot || snapshot === h.current) return
+    if (h.current === null) {
+      h.current = snapshot
+      return
+    }
+    const timer = setTimeout(() => {
+      h.past = [...h.past, h.current].slice(-100)
+      h.future = []
+      h.current = snapshot
+      setTick((tick) => tick + 1)
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [snapshot])
+
+  const applySnapshot = useCallback(
+    (text) => {
+      const state = JSON.parse(text)
+      setNodes(state.nodes)
+      setEdges(state.edges)
+      setMeta(state.meta)
+    },
+    [setNodes, setEdges],
+  )
+
+  const pending = Boolean(snapshot && history.current.current !== null && snapshot !== history.current.current)
+  const canUndo = pending || history.current.past.length > 0
+  const canRedo = !pending && history.current.future.length > 0
+
+  const undo = useCallback(() => {
+    const h = history.current
+    if (pending) {
+      h.past = [...h.past, h.current]
+      h.current = snapshot
+    }
+    if (!h.past.length) return
+    h.future = [h.current, ...h.future]
+    h.current = h.past[h.past.length - 1]
+    h.past = h.past.slice(0, -1)
+    applySnapshot(h.current)
+    setTick((tick) => tick + 1)
+  }, [pending, snapshot, applySnapshot])
+
+  const redo = useCallback(() => {
+    const h = history.current
+    if (pending || !h.future.length) return
+    h.past = [...h.past, h.current]
+    h.current = h.future[0]
+    h.future = h.future.slice(1)
+    applySnapshot(h.current)
+    setTick((tick) => tick + 1)
+  }, [pending, applySnapshot])
+
+  useEffect(() => {
+    if (!editing) return
+    const onKey = (event) => {
+      if (!(event.metaKey || event.ctrlKey) || TEXT_INPUT(event.target)) return
+      const key = event.key.toLowerCase()
+      if (key === "z" && !event.shiftKey) {
+        event.preventDefault()
+        undo()
+      } else if ((key === "z" && event.shiftKey) || key === "y") {
+        event.preventDefault()
+        redo()
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [editing, undo, redo])
+
+  const shownNodes = viewing ? oldNodes : nodes
+  const shownEdges = viewing ? oldEdges : edges
+  const selectedNode = shownNodes.find((node) => node.selected)
+  const selectedEdge = !selectedNode ? shownEdges.find((edge) => edge.selected) : null
 
   const isValidConnection = useCallback(
     (connection) => {
@@ -327,10 +439,11 @@ function DesignerInner({ id, admin, onChange }) {
     setError("")
     setNotice("")
     try {
-      const payload = { ...meta, spec }
+      const payload = { ...meta, spec, note }
       if (!admin || meta.owner === flow.owner) delete payload.owner
       const next = await api.updateFlow(flow.id, payload)
       adopt(next)
+      setNote("")
       onChange()
       setNotice(next.version !== flow.version ? `Saved as version ${next.version}.` : "Saved.")
       if (thenChat) window.location.hash = `#/flow/${flow.id}`
@@ -338,6 +451,48 @@ function DesignerInner({ id, admin, onChange }) {
       setError(err.message)
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function viewVersion(version) {
+    if (version === null) {
+      setViewing(null)
+      setTimeout(() => fitView({ padding: 0.2, duration: 300 }), 50)
+      return
+    }
+    try {
+      const full = await api.getVersion(flow.id, version)
+      const view = toView(full.spec, false)
+      setOldNodes(view.nodes)
+      setOldEdges(view.edges)
+      setViewing(full)
+      setTimeout(() => fitView({ padding: 0.2, duration: 300 }), 50)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function restore(version) {
+    const ask = dirty ? `Restore version ${version}? Your unsaved changes will be replaced.` : `Restore version ${version}? It becomes a new version, and nothing is lost.`
+    if (!window.confirm(ask)) return
+    setError("")
+    try {
+      const next = await api.restoreVersion(flow.id, version)
+      setViewing(null)
+      adopt(next)
+      onChange()
+      setNotice(`Restored version ${version} as version ${next.version}.`)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function exportFlow(withHistory) {
+    setError("")
+    try {
+      await downloadFlow(flow.id, flow.name, withHistory)
+    } catch (err) {
+      setError(err.message)
     }
   }
 
@@ -356,7 +511,7 @@ function DesignerInner({ id, admin, onChange }) {
     return <main className="page">{error ? <p className="banner">{error}</p> : <p className="muted">Loading…</p>}</main>
   }
 
-  const viewEdges = [...edges, ...collabEdges(nodes)]
+  const viewEdges = [...shownEdges, ...collabEdges(shownNodes)]
 
   return (
     <div className="designer">
@@ -375,12 +530,28 @@ function DesignerInner({ id, admin, onChange }) {
           <span className={`check-state ${check.ok ? "ok" : "bad"}`} title={check.ok ? "This flow can run." : check.error}>
             <Icon name={check.ok ? "check" : "close"} size={13} /> {check.ok ? "Valid" : "Needs work"}
           </span>
+          {editing ? (
+            <div className="undo-redo">
+              <button type="button" className="ghost icon-only" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">
+                <Icon name="undo" size={15} />
+              </button>
+              <button type="button" className="ghost icon-only" onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+                <Icon name="redo" size={15} />
+              </button>
+            </div>
+          ) : null}
+          <button type="button" className="ghost" onClick={() => exportFlow(true)} title="Download the saved flow and its history to import into another AgentFlow">
+            <Icon name="download" size={14} /> Export
+          </button>
           {editable ? (
             <>
-              <button type="button" className="secondary" onClick={() => save(true)} disabled={saving || !check.ok}>
+              {dirty && !viewing ? (
+                <input className="save-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} placeholder="What changed? (optional)" aria-label="Change note" />
+              ) : null}
+              <button type="button" className="secondary" onClick={() => save(true)} disabled={saving || !check.ok || Boolean(viewing)}>
                 <Icon name="play" size={13} /> Save & chat
               </button>
-              <button type="button" onClick={() => save(false)} disabled={saving || !dirty}>
+              <button type="button" onClick={() => save(false)} disabled={saving || !dirty || Boolean(viewing)}>
                 <Icon name="save" size={14} /> {saving ? "Saving…" : dirty ? "Save" : "Saved"}
               </button>
             </>
@@ -392,21 +563,39 @@ function DesignerInner({ id, admin, onChange }) {
       {!check.ok ? <p className="banner designer-banner">{check.error}</p> : null}
       {error ? <p className="banner designer-banner">{error}</p> : null}
       {notice && !dirty ? <p className="notice designer-banner">{notice}</p> : null}
+      {viewing ? (
+        <div className="viewing-bar designer-banner">
+          <span>
+            <Icon name="eye" size={14} /> Viewing version {viewing.version}
+            {viewing.author ? ` by ${viewing.author}` : ""}, {ago(viewing.created_at)}. Read only.
+          </span>
+          <span className="row">
+            {editable && viewing.version !== flow.version ? (
+              <button type="button" className="small" onClick={() => restore(viewing.version)}>
+                <Icon name="history" size={13} /> Restore this version
+              </button>
+            ) : null}
+            <button type="button" className="secondary small" onClick={() => viewVersion(null)}>
+              Back to editing
+            </button>
+          </span>
+        </div>
+      ) : null}
       <div className="designer-body">
         <div className="canvas" ref={canvas}>
           <ReactFlow
-            nodes={nodes}
+            nodes={shownNodes}
             edges={viewEdges}
             nodeTypes={NODE_TYPES}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
+            onNodesChange={viewing ? onOldNodesChange : onNodesChange}
+            onEdgesChange={viewing ? undefined : onEdgesChange}
             onConnect={onConnect}
             onNodesDelete={onNodesDelete}
             isValidConnection={isValidConnection}
-            nodesDraggable={editable}
-            nodesConnectable={editable}
-            edgesFocusable={editable}
-            deleteKeyCode={editable ? ["Backspace", "Delete"] : null}
+            nodesDraggable={editing}
+            nodesConnectable={editing}
+            edgesFocusable={editing}
+            deleteKeyCode={editing ? ["Backspace", "Delete"] : null}
             fitView
             fitViewOptions={{ padding: 0.2 }}
             proOptions={{ hideAttribution: true }}
@@ -415,7 +604,7 @@ function DesignerInner({ id, admin, onChange }) {
             <Background gap={20} />
             <Controls showInteractive={false} />
             <MiniMap pannable zoomable nodeColor={(node) => (node.type === "agent" ? "#818cf8" : "#a1a1aa")} />
-            {editable ? (
+            {editing ? (
               <Panel position="top-left" className="palette">
                 <button type="button" className="secondary small" onClick={() => addAgent()}>
                   <Icon name="agent" size={13} /> Agent
@@ -435,18 +624,31 @@ function DesignerInner({ id, admin, onChange }) {
                 </button>
               </Panel>
             ) : null}
-            <Panel position="bottom-center" className="canvas-hint">
-              Drag from the right handle to pass work on · from the bottom handle to consult an agent as a tool · select and press Delete to remove
-            </Panel>
+            {editing ? (
+              <Panel position="bottom-center" className="canvas-hint">
+                Drag from the right handle to pass work on · from the bottom handle to consult an agent as a tool · select and press Delete to remove
+              </Panel>
+            ) : null}
           </ReactFlow>
         </div>
         <aside className="inspector">
-          <fieldset disabled={!editable}>
+          <div className="inspector-tabs" role="tablist">
+            <button type="button" role="tab" aria-selected={tab === "inspect"} className={tab === "inspect" ? "active" : ""} onClick={() => setTab("inspect")}>
+              Inspect
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "history"} className={tab === "history" ? "active" : ""} onClick={() => setTab("history")}>
+              <Icon name="history" size={13} /> History
+            </button>
+          </div>
+          {tab === "history" ? (
+            <VersionHistory flow={flow} viewing={viewing?.version ?? null} onView={viewVersion} onRestore={restore} onExport={exportFlow} />
+          ) : null}
+          <fieldset disabled={!editing} hidden={tab !== "inspect"}>
             {selectedNode?.type === "agent" ? (
               <AgentInspector
                 node={selectedNode}
-                nodes={nodes}
-                edges={edges}
+                nodes={shownNodes}
+                edges={shownEdges}
                 catalog={catalog}
                 flowId={flow.id}
                 onChange={(changes) => patchNode(selectedNode.id, changes)}
@@ -479,12 +681,145 @@ function DesignerInner({ id, admin, onChange }) {
               />
             ) : null}
             {!selectedNode && !selectedEdge ? (
-              <FlowInspector meta={meta} setMeta={setMeta} flow={flow} users={users} onDelete={remove} />
+              <FlowInspector meta={viewing ? { ...meta, name: viewing.name, description: viewing.description, goal: viewing.goal } : meta} setMeta={setMeta} flow={flow} users={users} onDelete={remove} />
             ) : null}
           </fieldset>
         </aside>
       </div>
     </div>
+  )
+}
+
+function VersionHistory({ flow, viewing, onView, onRestore, onExport }) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState("")
+  const [open, setOpen] = useState({})
+  const [diffs, setDiffs] = useState({})
+  const [withHistory, setWithHistory] = useState(true)
+
+  useEffect(() => {
+    api
+      .listVersions(flow.id)
+      .then(setData)
+      .catch((err) => setError(err.message))
+    setDiffs({})
+  }, [flow.id, flow.version])
+
+  async function compare(version) {
+    if (diffs[version]) {
+      setDiffs({ ...diffs, [version]: null })
+      return
+    }
+    try {
+      const reply = await api.compareVersions(flow.id, version, flow.version)
+      setDiffs({ ...diffs, [version]: reply.changes })
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  return (
+    <section className="history-panel">
+      <h2>Versions</h2>
+      <p className="hint">Changes to agents, tools, connections or the goal make a new version. Moving nodes, the name and the description do not. Runs record the version they used.</p>
+      {error ? <p className="banner">{error}</p> : null}
+      {!data ? <p className="muted">Loading…</p> : null}
+      <ol className="versions">
+        {(data?.versions || []).map((item) => {
+          const stats = item.stats
+          const long = item.changes.length > 4 && !open[item.version]
+          return (
+            <li key={item.version} className={`version-item${item.current ? " current" : ""}${viewing === item.version ? " viewing" : ""}`}>
+              <div className="version-head">
+                <strong>v{item.version}</strong>
+                {item.current ? <span className="tag gate">current</span> : null}
+                {item.restored_from ? <span className="tag">restored v{item.restored_from}</span> : null}
+                <span className="muted tiny">
+                  {item.author || "unknown"} · {ago(item.created_at)}
+                </span>
+              </div>
+              {item.note ? <p className="version-note">{item.note}</p> : null}
+              <ul className="changes">
+                {(long ? item.changes.slice(0, 3) : item.changes).map((change, index) => (
+                  <li key={index}>{change}</li>
+                ))}
+              </ul>
+              {long ? (
+                <button type="button" className="link tiny" onClick={() => setOpen({ ...open, [item.version]: true })}>
+                  {item.changes.length - 3} more changes
+                </button>
+              ) : null}
+              <p className="version-stats tiny muted">
+                {stats.runs ? (
+                  <>
+                    {stats.runs} run{stats.runs === 1 ? "" : "s"}
+                    {stats.failed ? `, ${stats.failed} failed` : ""}
+                    {stats.score !== null ? ` · score ${pct(stats.score)}` : ""}
+                    {stats.judged ? ` · ${Math.round((stats.pass / stats.judged) * 100)}% passed` : ""}
+                    {stats.up || stats.down ? (
+                      <>
+                        {" · "}
+                        <Icon name="thumbUp" size={11} /> {stats.up} <Icon name="thumbDown" size={11} /> {stats.down}
+                      </>
+                    ) : null}
+                  </>
+                ) : (
+                  "No runs yet"
+                )}
+              </p>
+              <div className="row version-actions">
+                {viewing === item.version ? (
+                  <button type="button" className="secondary small" onClick={() => onView(null)}>
+                    Stop viewing
+                  </button>
+                ) : (
+                  <button type="button" className="ghost small" onClick={() => onView(item.version)}>
+                    <Icon name="eye" size={13} /> View
+                  </button>
+                )}
+                {!item.current ? (
+                  <>
+                    <button type="button" className="ghost small" onClick={() => compare(item.version)}>
+                      Compare with current
+                    </button>
+                    {flow.can_edit ? (
+                      <button type="button" className="ghost small" onClick={() => onRestore(item.version)}>
+                        <Icon name="history" size={13} /> Restore
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+              {diffs[item.version] ? (
+                <div className="version-diff">
+                  <p className="label-small">
+                    From v{item.version} to v{flow.version}
+                  </p>
+                  <ul className="changes">
+                    {diffs[item.version].map((change, index) => (
+                      <li key={index}>{change}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </li>
+          )
+        })}
+      </ol>
+
+      <h3>Move to another AgentFlow</h3>
+      <p className="hint">
+        Exports the saved flow as an <code>.agentflow.json</code> file, with the flows it uses as tools. MCP servers go by name and address; their header values,
+        such as API keys, are never exported. Import it from <b>New flow</b>.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={withHistory} onChange={(event) => setWithHistory(event.target.checked)} />
+        Include the version history
+      </label>
+      <button type="button" className="secondary small" onClick={() => onExport(withHistory)}>
+        <Icon name="download" size={13} /> Download
+      </button>
+    </section>
   )
 }
 
