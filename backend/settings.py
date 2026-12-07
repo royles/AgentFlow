@@ -48,6 +48,11 @@ def allow_private_urls() -> bool:
     return env_flag("ALLOW_PRIVATE_URLS", False)
 
 
+def fetch_allowed_hosts() -> list[str]:
+    """Hosts http_fetch may open even when the user did not give the address (AGENTFLOW_FETCH_ALLOW, comma separated; a leading dot allows subdomains)."""
+    return [item.strip().lower() for item in env("FETCH_ALLOW").split(",") if item.strip()]
+
+
 def notify_listeners() -> bool:
     """Send notifications and read replies from email, Slack and SMS in the background."""
     return env_flag("NOTIFY_LISTENERS", True)

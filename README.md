@@ -186,6 +186,14 @@ Over the API a run returns `pending_questions`; answer with `POST /api/questions
 
 **What is happening now.** The trace shows a "Right now" panel for a running run: the model being waited on or the tool call in flight, with a live timer. Running tool calls appear as soon as they start. Finished steps show model and tool time. Slow MCP servers fail after 15 s to connect or 120 s to answer, and are not retried for 60 s.
 
+## Keeping data in
+
+Agents are told never to make up web addresses or put data in one. This is also enforced, because a link such as a chart-image URL with the numbers in its query string sends that data to a third party:
+
+- `http_fetch` opens only an address the user wrote, one found on a page already read in the run, or a host on `AGENTFLOW_FETCH_ALLOW` (comma separated; a leading dot allows subdomains).
+- A tool call whose arguments hold an address that no person or tool supplied is refused.
+- In agent output, addresses that nobody supplied, that carry data in the query, or that point to chart and image renderers are replaced by `[link removed]`, and the trace says so.
+
 ## Calling flows
 
 The **API & MCP** page makes tokens and shows ready-to-paste snippets.

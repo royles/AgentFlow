@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from backend import egress
 from backend.settings import allow_private_urls
 
 MAX_FETCH_BYTES = 2_000_000
@@ -152,6 +153,9 @@ def http_fetch(args: dict, _ctx=None) -> str:
         return "Error: send an http or https address."
     if parts.username or parts.password:
         return "Error: addresses with a user name or password are not allowed."
+    reason = egress.fetch_blocked(_ctx, url)
+    if reason:
+        return f"Error: {reason}"
     try:
         with httpx.Client(transport=_transport, timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=False,
                           headers={"User-Agent": "AgentFlow/0.1 (+http_fetch)"}) as client:

@@ -118,6 +118,12 @@ function StepCard({ step, childrenOf, now }) {
       </div>
       {open ? (
         <div className="step-body">
+          {step.thoughts?.guard?.links_removed?.length ? (
+            <p className="why-note">
+              Removed {step.thoughts.guard.links_removed.length} link{step.thoughts.guard.links_removed.length === 1 ? "" : "s"} the agent wrote that no one gave it (
+              {[...new Set(step.thoughts.guard.links_removed)].join(", ")}). Links that carry data to outside services are never kept.
+            </p>
+          ) : null}
           {step.status === "running" ? (
             <p className="step-now">
               <Doing step={step} now={now} />
