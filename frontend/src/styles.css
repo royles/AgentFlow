@@ -906,3 +906,21 @@ button.danger { color: var(--danger); }
 .channel-picks legend { font-size: 0.82rem; color: var(--muted); padding: 0; margin-bottom: 0.3rem; }
 .channel-picks .check { align-items: flex-start; }
 .channel-picks .check small { display: block; color: var(--muted); font-size: 0.75rem; }
+
+.right-now { padding: 0.6rem 0.8rem; margin-bottom: 0.8rem; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: var(--accent-soft); border-radius: 8px; display: grid; gap: 0.25rem; }
+.right-now p { margin: 0; font-size: 0.86rem; }
+.doing { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; font-size: 0.84rem; }
+.doing-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite ease-in-out; }
+.doing code { font-size: 0.74rem; color: var(--muted); max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doing small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.doing-line { display: inline-flex; align-items: center; gap: 0.4rem; }
+.step-now { margin: 0; }
+.call.running { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.call-live { color: var(--accent); font-variant-numeric: tabular-nums; animation: pulse 1.4s ease-in-out infinite; }
+.question-card { display: grid; gap: 0.5rem; }
+.question-text { margin: 0; font-weight: 600; }
+.assumptions { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.assumptions li { display: grid; gap: 0.25rem; padding: 0.5rem 0.6rem; background: var(--sunken); border-radius: 6px; }
+.assumptions li p { margin: 0; }
+.choices { display: grid; gap: 0.3rem; }
+.choice { display: flex; gap: 0.4rem; align-items: center; }

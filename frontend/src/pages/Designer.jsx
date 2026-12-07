@@ -29,6 +29,8 @@ const AGENT_DEFAULTS = {
   model: "",
   temperature: 0.2,
   max_steps: 6,
+  thinking: { enabled: false, effort: "medium", self_review: true },
+  ask_user: false,
   router: false,
   gate: { enabled: false, threshold: 0.7, max_retries: 1 },
   approval: { tools: [] },
@@ -1088,6 +1090,8 @@ function AgentInspector({ node, nodes, edges, catalog, flowId, onChange, onDelet
         </p>
       ) : null}
 
+      <Thinking data={data} onChange={onChange} />
+
       <h3>Judge gate</h3>
       <label className="check">
         <input type="checkbox" checked={data.gate.enabled} onChange={(event) => onChange({ gate: { ...data.gate, enabled: event.target.checked } })} />
@@ -1133,6 +1137,45 @@ function AgentInspector({ node, nodes, edges, catalog, flowId, onChange, onDelet
         <p className="tiny muted">Node id {node.id}</p>
       </details>
     </section>
+  )
+}
+
+// Extended thinking, the agent checking its own output, and the agent asking the person for what it is missing.
+function Thinking({ data, onChange }) {
+  const thinking = data.thinking || AGENT_DEFAULTS.thinking
+  const set = (change) => onChange({ thinking: { ...thinking, ...change } })
+  return (
+    <>
+      <h3>Thinking and asking</h3>
+      <label className="check">
+        <input type="checkbox" checked={thinking.enabled} onChange={(event) => set({ enabled: event.target.checked })} />
+        Think before answering, and keep the thoughts in the trace
+      </label>
+      {thinking.enabled ? (
+        <>
+          <Field label="Effort" hint="More effort means slower and costlier answers. The model must support thinking: Claude on Bedrock, or a reasoning model on an OpenAI-compatible server.">
+            <select value={thinking.effort} onChange={(event) => set({ effort: event.target.value })}>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </Field>
+          <label className="check">
+            <input type="checkbox" checked={thinking.self_review} onChange={(event) => set({ self_review: event.target.checked })} />
+            Evaluate its own output against the request, goal and tool results, and fix it before passing it on
+          </label>
+        </>
+      ) : null}
+      <label className="check">
+        <input type="checkbox" checked={Boolean(data.ask_user)} onChange={(event) => onChange({ ask_user: event.target.checked })} />
+        Can ask the user: for missing information, a choice, or to confirm assumptions it has no evidence for
+      </label>
+      {data.ask_user ? (
+        <p className="hint">
+          The run waits for an answer in the chat, on <a href="#/approvals">Approvals</a>, or over the API or MCP. Unanswered questions expire after the flow's approval wait, and the agent carries on with stated assumptions.
+        </p>
+      ) : null}
+    </>
   )
 }
 

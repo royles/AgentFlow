@@ -23,6 +23,7 @@ from fastapi import FastAPI, Request
 app = FastAPI()
 calls: list[dict] = []
 judge_replies: list[str] = []
+self_review_replies: list[str] = []
 context_replies: list[str] = []
 
 _JUDGE_PASS = {"goal_alignment": 5, "intent_fidelity": 5, "role_adherence": 4, "quality": 4, "verdict": "pass",
@@ -48,6 +49,8 @@ def _text(content) -> str:
 
 def _reply(body: dict, content: str | None = None, tool_calls: list | None = None) -> dict:
     message = {"role": "assistant", "content": content}
+    if body.get("reasoning_effort"):
+        message["reasoning_content"] = f"Thinking at {body['reasoning_effort']} effort before replying."
     if tool_calls:
         message["tool_calls"] = [
             {"id": f"call_{index}_{len(calls)}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
@@ -76,6 +79,11 @@ async def chat(request: Request):
         if judge_replies:
             return _reply(body, judge_replies.pop(0))
         return _reply(body, json.dumps(_RUN_PASS if "<final_answer>" in first_user else _JUDGE_PASS))
+    if "<self_review>" in first_user:
+        if self_review_replies:
+            return _reply(body, self_review_replies.pop(0))
+        draft = re.search(r"Your draft output:\n(.*?)\n\nEvaluate", first_user, re.DOTALL)
+        return _reply(body, f"ASSESSMENT: Matches the request.\nVERDICT: KEEP\nOUTPUT:\n{draft.group(1) if draft else ''}")
     if "You design multi-agent workflows" in first_user:
         return _reply(body, json.dumps(_DRAFT))
     tools = {tool["function"]["name"]: tool["function"] for tool in body.get("tools") or []}
@@ -92,7 +100,13 @@ async def chat(request: Request):
             labels = tools["choose_route"]["parameters"]["properties"]["route"]["enum"]
             chosen = next((label for label in labels if label.lower() in original.lower()), labels[-1])
             return _reply(body, None, [("choose_route", {"route": chosen, "reason": "matched the request"})])
-        asks = [name for name in tools if name.startswith("ask_")]
+        if "ask_user" in tools and "[assume]" in original:
+            return _reply(body, None, [("ask_user", {"assumptions": [
+                {"assumption": "The report covers the UK only.", "evidence": "No region was given.", "question": "Is it the UK only?"},
+                {"assumption": "Figures are for 2026."}]})])
+        if "ask_user" in tools and "[ask]" in original:
+            return _reply(body, None, [("ask_user", {"question": "Which format?", "choices": ["PDF", "Slides"]})])
+        asks = [name for name in tools if name.startswith("ask_") and name != "ask_user"]
         if asks:
             return _reply(body, None, [(name, {"request": f"Help with: {original[:200]}"}) for name in asks])
         remote = [name for name in tools if "__" in name]

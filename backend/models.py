@@ -3,7 +3,8 @@
 Messages use one provider-neutral shape, converted by each provider module:
 
 - {"role": "user", "content": str}
-- {"role": "assistant", "content": str, "tool_calls": [{"id", "name", "arguments": dict}]}
+- {"role": "assistant", "content": str, "tool_calls": [{"id", "name", "arguments": dict}], "reasoning_blocks": [...]}
+  (`reasoning_blocks` are the provider's own thinking blocks from that turn, sent back unchanged when the model asked for tools)
 - {"role": "tool", "tool_call_id": str, "name": str, "content": str, "is_error": bool}
 
 Tools are {"name", "description", "parameters": JSON Schema}.
@@ -30,7 +31,7 @@ def model_name(cfg: dict, role: str = "llm", override: str = "") -> str:
 
 def chat(cfg: dict, system: str, messages: list[dict], tools: list[dict] | None = None, role: str = "llm",
          model: str = "", options: dict | None = None) -> dict:
-    """One model turn: {"text", "tool_calls", "usage"}. `model` overrides the configured model id."""
+    """One model turn: {"text", "tool_calls", "usage", "thinking", "reasoning_blocks"}. `model` overrides the configured model id."""
     role = resolve(cfg, role)
     section = cfg[role]
     chosen = model or section["model"]
@@ -39,6 +40,16 @@ def chat(cfg: dict, system: str, messages: list[dict], tools: list[dict] | None 
     if section["provider"] == "openai":
         return openai_compat.chat(model_settings.openai_credentials(cfg, role), chosen, system, messages, tools or [], options or {})
     raise BadRequest("No agent model is configured. Set one on the Models page." if role == "llm" else "No judge model is configured.")
+
+
+# Tokens the model may spend thinking, by effort. Bedrock takes a budget; OpenAI-style servers take the effort word.
+THINKING_BUDGETS = {"low": 2048, "medium": 6000, "high": 16000}
+
+
+def thinking_options(thinking: dict) -> dict:
+    """The provider-neutral request for extended thinking, from an agent's `thinking` setting."""
+    effort = thinking.get("effort") if thinking.get("effort") in THINKING_BUDGETS else "medium"
+    return {"effort": effort, "budget_tokens": THINKING_BUDGETS[effort]}
 
 
 def generate(cfg: dict, prompt: str, role: str = "llm", system: str = "") -> str:

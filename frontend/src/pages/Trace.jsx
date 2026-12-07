@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { ApprovalResult } from "../approvals"
-import { Icon, JudgementDetail, Status, Text, Verdict, duration } from "../components"
+import { Doing, Icon, JudgementDetail, Status, Text, Verdict, duration, lasting, liveWork, useNow } from "../components"
 
 const KIND_LABEL = { collaborator: "consulted", subflow: "sub-flow", checkpoint: "approval check" }
 
@@ -13,6 +13,8 @@ export default function Trace({ run, onClose }) {
   for (const step of steps) (children[step.parent_id || ""] ||= []).push(step)
   const top = children[""] || []
   const live = ["queued", "running", "waiting"].includes(run.status)
+  const now = useNow(live)
+  const busy = liveWork(run)
   return (
     <aside className="trace">
       <header>
@@ -39,9 +41,24 @@ export default function Trace({ run, onClose }) {
       </header>
       <div className="trace-body">
         <RunVerdict run={run} />
+        {live ? (
+          <section className="right-now" aria-live="polite">
+            <p className="lead">Right now</p>
+            {busy.length ? (
+              busy.map(({ step }) => (
+                <p key={step.id}>
+                  <b>{step.name}</b> <Doing step={step} now={now} />
+                </p>
+              ))
+            ) : (
+              <p className="muted">{run.status === "waiting" ? "Waiting for you." : run.status === "queued" ? "Queued, waiting for a free slot." : "Between steps."}</p>
+            )}
+            <p className="tiny muted">Running for {lasting(now - (run.started_at || run.created_at || now))}</p>
+          </section>
+        ) : null}
         <ol className="steps-tree">
           {top.map((step) => (
-            <StepCard key={step.id} step={step} childrenOf={children} />
+            <StepCard key={step.id} step={step} childrenOf={children} now={now} />
           ))}
           {live ? (
             <li className="step pending">
@@ -73,8 +90,8 @@ function RunVerdict({ run }) {
   )
 }
 
-function StepCard({ step, childrenOf }) {
-  const [open, setOpen] = useState(step.status === "failed")
+function StepCard({ step, childrenOf, now }) {
+  const [open, setOpen] = useState(step.status === "failed" || step.status === "running")
   const nested = childrenOf[step.id] || []
   const calls = step.tool_calls || []
   return (
@@ -101,10 +118,21 @@ function StepCard({ step, childrenOf }) {
       </div>
       {open ? (
         <div className="step-body">
+          {step.status === "running" ? (
+            <p className="step-now">
+              <Doing step={step} now={now} />
+            </p>
+          ) : null}
+          {step.thoughts?.timing && step.status !== "running" && step.thoughts.timing.model_turns?.length ? (
+            <p className="tiny muted">
+              Model {duration(step.thoughts.timing.model_ms)} over {step.thoughts.timing.model_turns.length} turn
+              {step.thoughts.timing.model_turns.length === 1 ? "" : "s"} · tools {duration(step.thoughts.timing.tool_ms)}
+            </p>
+          ) : null}
           {calls.length ? (
             <div className="calls">
               {calls.map((call, index) => (
-                <ToolCall key={call.id || index} call={call} />
+                <ToolCall key={call.id || index} call={call} now={now} />
               ))}
             </div>
           ) : null}
@@ -125,7 +153,7 @@ function StepCard({ step, childrenOf }) {
       {nested.length ? (
         <ol className="steps-tree nested">
           {nested.map((child) => (
-            <StepCard key={child.id} step={child} childrenOf={childrenOf} />
+            <StepCard key={child.id} step={child} childrenOf={childrenOf} now={now} />
           ))}
         </ol>
       ) : null}
@@ -133,22 +161,22 @@ function StepCard({ step, childrenOf }) {
   )
 }
 
-function ToolCall({ call }) {
+function ToolCall({ call, now }) {
   const [open, setOpen] = useState(false)
   const args = JSON.stringify(call.arguments || {})
   return (
-    <div className={`call${call.error ? " error" : ""}${call.rejected ? " rejected" : ""}`}>
+    <div className={`call${call.running ? " running" : ""}${call.error ? " error" : ""}${call.rejected ? " rejected" : ""}`}>
       <button type="button" className="call-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <Icon name={call.source === "agent" ? "users" : call.source === "route" ? "route" : "wrench"} size={12} />
         <code>{call.name}</code>
         <ApprovalResult call={call} />
         <span className="call-args">{args.length > 80 ? `${args.slice(0, 80)}…` : args}</span>
-        {call.duration_ms !== undefined ? <small>{duration(call.duration_ms)}</small> : null}
+        {call.running ? <small className="call-live">running {lasting(now - call.started_at)}</small> : call.duration_ms !== undefined ? <small>{duration(call.duration_ms)}</small> : null}
       </button>
       {open ? (
         <div className="call-body">
           <pre>{JSON.stringify(call.arguments || {}, null, 2)}</pre>
-          <pre className={call.error ? "error" : ""}>{call.result}</pre>
+          {call.running ? <p className="tiny muted">Waiting for the result.</p> : <pre className={call.error ? "error" : ""}>{call.result}</pre>}
         </div>
       ) : null}
     </div>

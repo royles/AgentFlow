@@ -114,6 +114,9 @@ export const api = {
   listApprovals: (params) => request(`/api/approvals${query(params)}`),
   approvalCount: () => request("/api/approvals/count"),
   decideApproval: (id, payload) => request(`/api/approvals/${id}/decision`, json("POST", { source: "ui", ...payload })),
+  answerQuestion: (id, payload) => request(`/api/questions/${id}/answer`, json("POST", { source: "ui", ...payload })),
+  listQuestions: (params) => request(`/api/questions${query(params)}`),
+  questionCount: () => request("/api/questions/count"),
   listGrants: () => request("/api/approval-grants"),
   revokeGrant: (id) => request(`/api/approval-grants/${id}`, { method: "DELETE" }),
 

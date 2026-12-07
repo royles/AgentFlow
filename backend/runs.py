@@ -6,7 +6,7 @@ sees their own runs; admins see every run.
 
 import time
 
-from backend import approvals, db, executor, flows, security
+from backend import approvals, db, executor, flows, questions, security
 from backend.errors import BadRequest, NotFound
 
 RATINGS = ("up", "down", "")
@@ -23,13 +23,15 @@ def _step(row) -> dict:
     item = dict(row)
     item["tool_calls"] = db.loads(item["tool_calls"], [])
     item["judgement"] = db.loads(item["judgement"], None)
+    item["thoughts"] = db.loads(item.get("thoughts") or "{}", {})
     item.pop("run_id", None)
     return item
 
 
-def _run(row, steps: list | None = None, full: bool = True, pending: list | None = None) -> dict:
+def _run(row, steps: list | None = None, full: bool = True, pending: list | None = None, asked: list | None = None) -> dict:
     item = dict(row)
     item["pending_approvals"] = pending or []
+    item["pending_questions"] = asked or []
     item["judgement"] = db.loads(item["judgement"], None)
     spec = db.loads(item.pop("spec"), {})
     if full:
@@ -47,7 +49,9 @@ def get_run(run_id: str) -> dict:
         if row is None:
             raise NotFound("No such run.")
         steps = conn.execute("SELECT * FROM steps WHERE run_id = ? ORDER BY started_at, rowid", (run_id,)).fetchall()
-    return _run(row, steps, pending=approvals.pending_by_run([run_id]).get(run_id) if row["status"] == "waiting" else None)
+    waiting = row["status"] == "waiting"
+    return _run(row, steps, pending=approvals.pending_by_run([run_id]).get(run_id) if waiting else None,
+                asked=questions.pending_by_run([run_id]).get(run_id) if waiting else None)
 
 
 def get_runs(ids: list[str]) -> list[dict]:
@@ -63,8 +67,9 @@ def get_runs(ids: list[str]) -> list[dict]:
     by_run: dict[str, list] = {}
     for step in steps:
         by_run.setdefault(step["run_id"], []).append(step)
-    waiting = approvals.pending_by_run([row["id"] for row in rows if row["status"] == "waiting"])
-    found = {row["id"]: _run(row, by_run.get(row["id"], []), pending=waiting.get(row["id"])) for row in rows}
+    waiting_ids = [row["id"] for row in rows if row["status"] == "waiting"]
+    waiting, asked = approvals.pending_by_run(waiting_ids), questions.pending_by_run(waiting_ids)
+    found = {row["id"]: _run(row, by_run.get(row["id"], []), pending=waiting.get(row["id"]), asked=asked.get(row["id"])) for row in rows}
     return [found[item] for item in ids if item in found]
 
 
@@ -95,9 +100,10 @@ def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: st
             ):
                 stats[item["run_id"]] = dict(item)
     items = []
-    waiting = approvals.pending_by_run([row["id"] for row in rows if row["status"] == "waiting"])
+    waiting_ids = [row["id"] for row in rows if row["status"] == "waiting"]
+    waiting, asked = approvals.pending_by_run(waiting_ids), questions.pending_by_run(waiting_ids)
     for row in rows:
-        item = _run(row, full=False, pending=waiting.get(row["id"]))
+        item = _run(row, full=False, pending=waiting.get(row["id"]), asked=asked.get(row["id"]))
         found = stats.get(row["id"], {})
         item["step_count"] = found.get("steps", 0)
         item["step_score"] = round(found["score"], 3) if found.get("score") is not None else None

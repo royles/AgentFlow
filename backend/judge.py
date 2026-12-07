@@ -119,7 +119,9 @@ def _actions(tool_calls: list[dict]) -> str:
     for call in tool_calls[:30]:
         approval = call.get("approval") or {}
         mark = ""
-        if call.get("rejected"):
+        if call.get("source") == "ask_user":
+            mark = " [a question put to the person; the result is what they said]"
+        elif call.get("rejected"):
             mark = " [REJECTED by a person, or not answered: NOT performed]"
         elif approval.get("status") == "revised":
             mark = " [sent back by a person for changes: NOT performed]"

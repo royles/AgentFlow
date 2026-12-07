@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { api } from "../api"
-import { ApprovalList } from "../approvals"
+import { ApprovalList, QuestionList } from "../approvals"
 import { Icon, Status, Text, Verdict, ago, duration, grade, pct, when } from "../components"
 import { Rating } from "./Chat"
 import Trace from "./Trace"
@@ -239,6 +239,7 @@ function RunDetail({ id }) {
         </a>
       </div>
       {error ? <p className="banner">{error}</p> : null}
+      {run.status === "waiting" && (run.pending_questions || []).length ? <QuestionList questions={run.pending_questions} onAnswered={load} /> : null}
       {run.status === "waiting" ? <ApprovalList approvals={run.pending_approvals || []} onDecided={load} /> : null}
       {run.outcome === "partial" ? <p className="notice">Some of this was not done: an action was rejected or not answered. The answer says what is left.</p> : null}
       <div className="columns run-columns">

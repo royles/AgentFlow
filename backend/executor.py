@@ -18,7 +18,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
-from backend import approvals, db, flowspec, judge, mcp_servers, model_settings, models, runslots, security
+from backend import approvals, db, flowspec, judge, mcp_servers, model_settings, models, questions, runslots, security
 from backend.builtin_tools import BUILTINS, Tool
 from backend.errors import BadRequest, NotFound
 from backend.settings import max_agent_steps
@@ -26,6 +26,7 @@ from backend.settings import max_agent_steps
 log = logging.getLogger("agentflow")
 
 MAX_TOOL_RESULT = 6000
+MAX_THOUGHT = 20000
 MAX_COLLAB_DEPTH = 3
 MAX_FLOW_DEPTH = 3
 HISTORY_TURNS = 6
@@ -164,6 +165,7 @@ def recover() -> int:
         ).rowcount
         conn.execute("UPDATE steps SET status = 'cancelled', finished_at = ? WHERE status = 'running'", (stamp,))
     approvals.recover()
+    questions.recover()
     with db.connection() as conn:
         conn.execute(f"UPDATE runs SET judgement = ? WHERE {pending}", (lost,))
         conn.execute(f"UPDATE steps SET judgement = ? WHERE {pending}", (lost,))
@@ -420,6 +422,13 @@ def _system(ctx: RunContext, node: dict, collaborators: list[dict], route_labels
     if collaborators:
         lines.append("- You can consult these agents, each as a tool: " + "; ".join(
             f"{c['data']['name']} ({c['data']['role'] or 'specialist'}) via ask_{_slug(c['data']['name'])}" for c in collaborators))
+    if data.get("ask_user"):
+        lines.append(
+            "- You can ask the person with ask_user. Before you finish, work out which assumptions you are making that you found no facts or evidence for "
+            "in the request, the notes or the tool results. If any would change your output when wrong, ask about them together in one ask_user call "
+            "with `assumptions`. Ask a plain question or for a choice only when you cannot do the work well without it.")
+    if data.get("ask_user") or (data.get("thinking") or {}).get("enabled"):
+        lines.append("- Any assumption you still rely on without facts or evidence (not asked, not known, or not answered) goes in your output under a short \"Assumptions:\" list.")
     if route_labels:
         lines.append(f"- You decide where the work goes next. Call choose_route exactly once with one of: {', '.join(route_labels)}.")
     return "\n".join(line for line in lines if line is not None).strip()
@@ -456,6 +465,11 @@ def _tools(ctx: RunContext, node: dict, depth: int) -> tuple[list[Tool], list[di
                         "Send a complete, self-contained request; you get its answer back.",
             parameters={"type": "object", "properties": {"request": {"type": "string", "description": "What you need from this agent."}}, "required": ["request"]},
             run=lambda args, _ctx, _helper=helper: None,  # handled in _call_tool, which knows the parent step
+        ))
+    if data.get("ask_user"):
+        tools.append(Tool(
+            ref="ask_user", name=questions.TOOL_NAME, source="ask_user", title="Ask the user", description=questions.TOOL_DESCRIPTION,
+            parameters=questions.TOOL_PARAMETERS, run=lambda args, _ctx: "",  # handled in _call_tool, which knows the step
         ))
     labels = []
     if data["router"]:
@@ -517,8 +531,9 @@ def _insert_step(ctx: RunContext, node: dict, kind: str, attempt: int, parent_id
 
 def _finish_step(step_id: str, **fields) -> None:
     fields["finished_at"] = db.now_ms()
-    if "tool_calls" in fields:
-        fields["tool_calls"] = db.dumps(fields["tool_calls"])
+    for name in ("tool_calls", "thoughts"):
+        if name in fields:
+            fields[name] = db.dumps(fields[name])
     with db.connection() as conn:
         conn.execute(f"UPDATE steps SET {', '.join(f'{key} = ?' for key in fields)} WHERE id = ?", (*fields.values(), step_id))
 
@@ -553,7 +568,7 @@ def run_agent(ctx: RunContext, node: dict, inputs: list[tuple[dict, str]], kind:
             _finish_step(step_id, status="failed", error=model_settings.redact(message, ctx.cfg)[:2000])
             raise BadRequest(f"{data['name']} failed: {message}") from exc
         _finish_step(step_id, status="done", output=result["output"], tool_calls=result["tool_calls"], route=result.get("route", ""),
-                     tokens_in=result["tokens"][0], tokens_out=result["tokens"][1])
+                     thoughts=result.get("thoughts") or {}, tokens_in=result["tokens"][0], tokens_out=result["tokens"][1])
         request = task if kind == "collaborator" else ctx.request
         if gate["enabled"]:
             try:
@@ -582,7 +597,19 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
     tokens = [0, 0]
     route = ""
     limit = min(data["max_steps"], max_agent_steps())
+    thinking = data.get("thinking") or {}
     options = {"temperature": data["temperature"]}
+    if thinking.get("enabled"):
+        options["thinking"] = models.thinking_options(thinking)
+    thoughts: list[dict] = []
+    timing = {"model_ms": 0, "tool_ms": 0, "model_turns": []}
+
+    def activity(kind: str, label: str = "") -> None:
+        """What the step is waiting on right now, so a slow model or tool shows in the trace while it happens."""
+        shown = {"timing": timing, "activity": {"kind": kind, "label": label, "since": db.now_ms()}, **({"thinking": thoughts} if thoughts else {})}
+        with db.connection() as conn:
+            conn.execute("UPDATE steps SET thoughts = ? WHERE id = ?", (db.dumps(shown), step_id))
+
     text = ""
     wrapping = False
     for turn in range(limit + 1):
@@ -594,17 +621,29 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
                 "and a short summary of what is still to do.")})
         elif turn == limit:
             messages.append({"role": "user", "content": "You have used all your tool calls. Give your final output now."})
+        activity("model", models.model_name(ctx.cfg, "llm", data["model"]))
+        asked_at = time.monotonic()
         reply = interruptible(ctx, models.chat, ctx.cfg, system, messages, [tool.spec() for tool in offer], model=data["model"], options=options)
+        took = int((time.monotonic() - asked_at) * 1000)
+        timing["model_ms"] += took
+        timing["model_turns"].append({"turn": turn + 1, "ms": took, "tool_calls": len(reply["tool_calls"])})
         tokens[0] += int(reply["usage"].get("input") or 0)
         tokens[1] += int(reply["usage"].get("output") or 0)
         ctx.add_tokens(reply["usage"])
         text = reply["text"]
+        thoughts += [{"turn": turn + 1, "text": item[:MAX_THOUGHT]} for item in reply.get("thinking") or []]
         if not reply["tool_calls"] or not offer:
             break
-        messages.append({"role": "assistant", "content": text, "tool_calls": reply["tool_calls"]})
+        messages.append({"role": "assistant", "content": text, "tool_calls": reply["tool_calls"], "reasoning_blocks": reply.get("reasoning_blocks") or []})
+        activity("approval")
         verdicts = approvals.gate(ctx, node, step_id, by_name, reply["tool_calls"], text)
         for call in reply["tool_calls"]:
+            running = {"id": call["id"], "name": call["name"], "arguments": call["arguments"], "running": True, "started_at": db.now_ms(), "error": False}
+            with db.connection() as conn:
+                conn.execute("UPDATE steps SET tool_calls = ? WHERE id = ?", (db.dumps([*calls, running]), step_id))
+            activity("tool", call["name"])
             record = _call_tool(ctx, node, step_id, by_name, call, depth, verdicts.get(call["id"]))
+            timing["tool_ms"] += int(record.get("duration_ms") or 0)
             if call["name"] == "choose_route" and str(call["arguments"].get("route", "")) in labels:
                 route = str(call["arguments"]["route"])
             calls.append(record)
@@ -619,9 +658,79 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
         lowered = text.lower()
         route = next((label for label in labels if re.search(rf"\b{re.escape(label.lower())}\b", lowered)), labels[0])
     targets = {e["label"]: e["target"] for e in ctx.spec["edges"] if e["source"] == node["id"]}
+    review = None
+    if text and thinking.get("enabled") and thinking.get("self_review", True) and not wrapping:
+        text, review = _self_review(ctx, node, text, calls, options["thinking"], tokens, thoughts, timing, activity)
     if not text:
         text = f"(Routed to {route}.)" if route else "(No output.)"
-    return {"output": text, "tool_calls": calls, "tokens": tokens, "route": targets.get(route, "") if route else "", "route_label": route}
+    found = {"timing": timing, **({"thinking": thoughts} if thoughts else {}), **({"self_review": review} if review else {})}
+    return {"output": text, "tool_calls": calls, "tokens": tokens, "route": targets.get(route, "") if route else "", "route_label": route, "thoughts": found}
+
+
+SELF_REVIEW_SYSTEM = (
+    "You check your own work before it is passed on. Be honest and specific: look for mistakes, claims the tool results do not support, "
+    "missing parts, and anything that does not do what was asked. Keep what is already right."
+)
+_SELF_REVIEW = """<self_review>
+You are {name}. {role}
+The flow's goal: {goal}
+The original request:
+{request}
+
+What you did (tool calls and results):
+{actions}
+
+Your draft output:
+{draft}
+
+Evaluate the draft against the request, the goal, your role and the tool results. Reply in exactly this format and nothing else:
+
+ASSESSMENT: <one to three sentences saying what is good and what, if anything, is wrong>
+VERDICT: KEEP or REVISE
+OUTPUT:
+<the output to pass on: the draft unchanged if KEEP, or the full improved version if REVISE>
+</self_review>"""
+
+
+def _self_review(ctx: RunContext, node: dict, draft: str, calls: list[dict], thinking: dict, tokens: list[int], thoughts: list[dict],
+                 timing: dict, activity) -> tuple[str, dict | None]:
+    """One extra turn in which the agent evaluates its own draft and either keeps it or replaces it. A failure keeps the draft."""
+    data = node["data"]
+    actions = "\n".join(
+        f"- {call['name']}({db.dumps(call['arguments'])[:300]}) -> {str(call.get('result', ''))[:600]}" for call in calls[:20]
+    ) or "(no tool calls)"
+    prompt = _SELF_REVIEW.format(
+        name=data["name"], role=data["role"] or "", goal=ctx.goal or "(none set: use the original request)", request=ctx.request[:4000],
+        actions=actions, draft=draft[:20000],
+    )
+    ctx.check()
+    activity("model", "self-review")
+    asked_at = time.monotonic()
+    try:
+        reply = interruptible(ctx, models.chat, ctx.cfg, SELF_REVIEW_SYSTEM, [{"role": "user", "content": prompt}], [], model=data["model"], options={"thinking": thinking})
+    except Cancelled:
+        raise
+    except Exception as exc:
+        log.warning("Self-review by %s failed: %s", data["name"], exc)
+        return draft, {"verdict": "skipped", "assessment": f"The self-review could not run: {model_settings.redact(str(exc), ctx.cfg)[:300]}", "revised": False}
+    took = int((time.monotonic() - asked_at) * 1000)
+    timing["model_ms"] += took
+    timing["model_turns"].append({"turn": "self-review", "ms": took, "tool_calls": 0})
+    tokens[0] += int(reply["usage"].get("input") or 0)
+    tokens[1] += int(reply["usage"].get("output") or 0)
+    ctx.add_tokens(reply["usage"])
+    thoughts += [{"turn": "self-review", "text": item[:MAX_THOUGHT]} for item in reply.get("thinking") or []]
+    verdict, assessment, revised = parse_self_review(reply["text"])
+    keep = verdict != "REVISE" or not revised
+    return (draft if keep else revised), {"verdict": "KEEP" if keep else "REVISE", "assessment": assessment, "revised": not keep, "draft": None if keep else draft[:MAX_THOUGHT]}
+
+
+def parse_self_review(text: str) -> tuple[str, str, str]:
+    """(verdict, assessment, output) from a self-review reply. Anything unreadable counts as keeping the draft."""
+    match = re.search(r"ASSESSMENT:\s*(.*?)\s*VERDICT:\s*(KEEP|REVISE)\b[^\n]*\s*(?:OUTPUT:\s*(.*))?\Z", text.strip(), re.DOTALL | re.IGNORECASE)
+    if not match:
+        return "KEEP", "", ""
+    return match.group(2).upper(), match.group(1).strip()[:1000], (match.group(3) or "").strip()
 
 
 def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: dict, depth: int, decision=None) -> dict:
@@ -642,6 +751,8 @@ def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: d
             request = str(arguments.get("request") or "").strip() or "Help with the original request."
             outcome = run_agent(ctx, helper, [], kind="collaborator", parent_id=step_id, task=f"{node['data']['name']} asks you:\n{request}", depth=depth + 1)
             result = outcome["output"]
+        elif tool.source == "ask_user":
+            result, record["question"] = questions.ask(ctx, node, step_id, arguments)
         elif tool.source in ("flow", "route"):
             result = str(tool.run(arguments, ctx))
         else:

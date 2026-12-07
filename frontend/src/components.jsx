@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 export function Field({ label, hint, children }) {
   return (
@@ -260,6 +260,55 @@ export function Status({ status, outcome }) {
   return (
     <span className={`status ${shown}`} title={title}>
       {shown}
+    </span>
+  )
+}
+
+export function useNow(active) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!active) return undefined
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [active])
+  return now
+}
+
+export const lasting = (ms) => {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`
+}
+
+// What one running step is doing this moment: the model it is waiting on, or the tool call in flight.
+export function doing(step) {
+  if (!step || step.status !== "running") return null
+  const activity = step.thoughts?.activity
+  const call = [...(step.tool_calls || [])].reverse().find((item) => item.running)
+  if (call && (!activity || activity.kind === "tool")) {
+    const args = JSON.stringify(call.arguments || {})
+    const text = call.name === "ask_user" ? "Waiting for your answer" : `Calling ${call.name}`
+    return { text, detail: call.name === "ask_user" ? "" : args.length > 90 ? `${args.slice(0, 90)}…` : args, since: call.started_at || activity?.since, kind: "tool" }
+  }
+  if (!activity) return { text: "Starting", detail: "", since: step.started_at, kind: "model" }
+  if (activity.kind === "approval") return { text: "Waiting for an approval", detail: "", since: activity.since, kind: "approval" }
+  if (activity.label === "self-review") return { text: "Checking its own answer", detail: "", since: activity.since, kind: "model" }
+  return { text: "Waiting for the model", detail: activity.label || "", since: activity.since, kind: "model" }
+}
+
+export function liveWork(run) {
+  return (run.steps || []).map((step) => ({ step, now: doing(step) })).filter((item) => item.now)
+}
+
+export function Doing({ step, now: tick }) {
+  const item = doing(step)
+  if (!item) return null
+  return (
+    <span className={`doing ${item.kind}`}>
+      <span className="doing-dot" />
+      <strong>{item.text}</strong>
+      {item.detail ? <code>{item.detail}</code> : null}
+      {item.since ? <small>{lasting(tick - item.since)}</small> : null}
     </span>
   )
 }

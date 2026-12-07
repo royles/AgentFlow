@@ -52,7 +52,8 @@ def _messages(messages: list[dict]) -> list[dict]:
                 block["toolResult"]["status"] = "error"
             blocks, role = [block], "user"
         elif role == "assistant":
-            blocks = [{"text": message["content"]}] if message.get("content") else []
+            blocks = list(message.get("reasoning_blocks") or [])
+            blocks += [{"text": message["content"]}] if message.get("content") else []
             blocks += [{"toolUse": {"toolUseId": c["id"], "name": c["name"], "input": c["arguments"]}} for c in message.get("tool_calls") or []]
         else:
             blocks = [{"text": message.get("content") or "(empty)"}]
@@ -66,11 +67,19 @@ def _messages(messages: list[dict]) -> list[dict]:
 def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list[dict], options: dict) -> dict:
     """One model turn. Returns {"text", "tool_calls": [{"id", "name", "arguments"}], "usage"}."""
     runtime = client("bedrock-runtime", creds)
-    kwargs: dict = {
-        "modelId": model,
-        "messages": _messages(messages),
-        "inferenceConfig": {"maxTokens": int(options.get("max_tokens") or 2000), "temperature": float(options.get("temperature", 0.2))},
-    }
+    thinking = options.get("thinking")
+    max_tokens = int(options.get("max_tokens") or 2000)
+    inference: dict = {"maxTokens": max_tokens}
+    kwargs: dict = {"modelId": model, "messages": _messages(messages), "inferenceConfig": inference}
+    if thinking:
+        # With thinking on, Claude only allows the default temperature and needs room for the answer after the thinking budget.
+        inference["maxTokens"] = max(max_tokens, thinking["budget_tokens"] + 4000)
+        if "claude" in model.lower() or "anthropic" in model.lower():
+            kwargs["additionalModelRequestFields"] = {"thinking": {"type": "enabled", "budget_tokens": thinking["budget_tokens"]}}
+        else:
+            kwargs["additionalModelRequestFields"] = {"reasoningConfig": {"type": "enabled", "maxReasoningEffort": thinking["effort"]}}
+    else:
+        inference["temperature"] = float(options.get("temperature", 0.2))
     if system:
         kwargs["system"] = [{"text": system}]
     if tools:
@@ -83,7 +92,8 @@ def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list
     try:
         response = runtime.converse(**kwargs)
     except (BotoCoreError, ClientError) as exc:
-        raise BadRequest(f"Amazon Bedrock rejected the chat request: {exc}{_profile_hint(exc, model)}") from exc
+        hint = " This model may not support thinking; turn thinking off for this agent." if thinking else ""
+        raise BadRequest(f"Amazon Bedrock rejected the chat request: {exc}{_profile_hint(exc, model)}{hint}") from exc
     parts = response.get("output", {}).get("message", {}).get("content", [])
     text = "".join(part.get("text", "") for part in parts).strip()
     calls = [
@@ -92,7 +102,10 @@ def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list
         if "toolUse" in part
     ]
     usage = response.get("usage", {})
-    return {"text": text, "tool_calls": calls, "usage": {"input": usage.get("inputTokens", 0), "output": usage.get("outputTokens", 0)}}
+    thoughts = [part["reasoningContent"]["reasoningText"]["text"].strip() for part in parts if part.get("reasoningContent", {}).get("reasoningText", {}).get("text")]
+    blocks = [part for part in parts if "reasoningContent" in part]
+    return {"text": text, "thinking": thoughts, "reasoning_blocks": blocks, "tool_calls": calls,
+            "usage": {"input": usage.get("inputTokens", 0), "output": usage.get("outputTokens", 0)}}
 
 
 def _profile_hint(exc: Exception, model: str) -> str:

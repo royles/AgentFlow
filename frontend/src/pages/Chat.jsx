@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { api, paths, peek } from "../api"
-import { ApprovalList } from "../approvals"
+import { ApprovalList, QuestionList } from "../approvals"
 import { acceptedChannels, joinNames, CHANNEL_LABEL } from "../channels"
-import { Icon, Status, Text, Verdict, ago, duration } from "../components"
+import { Doing, Icon, Status, Text, Verdict, ago, duration, liveWork, useNow } from "../components"
 import Trace from "./Trace"
 
 const busy = (run) => run.status === "queued" || run.status === "running" || run.status === "waiting"
@@ -296,7 +296,8 @@ function Turn({ run, active, onTrace, onUpdate }) {
   const [stopping, setStopping] = useState(false)
   const running = busy(run)
   const waiting = run.status === "waiting"
-  const working = (run.steps || []).filter((step) => step.status === "running").map((step) => step.name)
+  const working = liveWork(run)
+  const now = useNow(running)
   return (
     <div className="turn">
       <div className="question">{run.input}</div>
@@ -309,7 +310,14 @@ function Turn({ run, active, onTrace, onUpdate }) {
               <span />
             </div>
             <span className="muted">
-              {run.sending ? "Sending…" : waiting ? "Waiting for your answer…" : working.length ? `${working.join(", ")} working…` : run.status === "queued" ? "Queued…" : "Starting…"}
+              {run.sending ? "Sending…" : waiting ? "Waiting for your answer…" : working.length ? null : run.status === "queued" ? "Queued…" : "Starting…"}
+              {!waiting && !run.sending
+                ? working.map(({ step }) => (
+                    <span key={step.id} className="doing-line">
+                      <b>{step.name}</b> <Doing step={step} now={now} />
+                    </span>
+                  ))
+                : null}
             </span>
             {run.sending ? null : (
               <button
@@ -330,6 +338,9 @@ function Turn({ run, active, onTrace, onUpdate }) {
               </button>
             )}
           </div>
+        ) : null}
+        {waiting && (run.pending_questions || []).length ? (
+          <QuestionList questions={run.pending_questions} onAnswered={() => api.getRun(run.id).then(onUpdate).catch(() => {})} />
         ) : null}
         {waiting ? <ApprovalList approvals={run.pending_approvals || []} onDecided={() => api.getRun(run.id).then(onUpdate).catch(() => {})} /> : null}
         {run.status === "done" ? (

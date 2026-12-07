@@ -112,7 +112,8 @@ function Workspace({ user, auth, onSignOut }) {
   const countWaiting = useCallback(async () => {
     try {
       const reply = await api.approvalCount()
-      setWaiting(reply.pending)
+      const asked = await api.questionCount().catch(() => ({ pending: 0 }))
+      setWaiting(reply.pending + asked.pending)
       if (!browserOn.current || !("Notification" in window) || Notification.permission !== "granted") return
       const list = reply.pending ? (await api.listApprovals({ status: "pending", limit: 20 })).approvals : []
       const known = seen.current

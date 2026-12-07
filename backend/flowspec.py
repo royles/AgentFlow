@@ -29,6 +29,7 @@ from backend.errors import BadRequest
 MAX_NODES = 40
 NODE_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 TOOL_REF = re.compile(r"^(mcp:[A-Za-z0-9_]{1,40}(/[^\s]{1,128})?|flow:[A-Za-z0-9_]{1,40})$")
+THINKING_EFFORTS = ("low", "medium", "high")
 NODE_TYPES = ("input", "agent", "approval", "output")
 # How a request reaches a flow: the web app chat, the REST API, MCP, or a schedule.
 CHANNELS = ("ux", "api", "mcp", "schedule")
@@ -47,6 +48,8 @@ AGENT_DEFAULTS = {
     "model": "",
     "temperature": 0.2,
     "max_steps": 6,
+    "thinking": {"enabled": False, "effort": "medium", "self_review": True},
+    "ask_user": False,
     "router": False,
     "gate": {"enabled": False, "threshold": 0.7, "max_retries": 1},
     "approval": {"tools": []},
@@ -81,6 +84,14 @@ def _agent(data: dict, node_id: str) -> dict:
     clean["temperature"] = round(_number(data.get("temperature", 0.2), 0.2, 0, 1), 2)
     clean["max_steps"] = int(_number(data.get("max_steps", 6), 6, 1, 20))
     clean["router"] = bool(data.get("router"))
+    thinking = data.get("thinking") if isinstance(data.get("thinking"), dict) else {}
+    effort = str(thinking.get("effort") or "medium").lower()
+    clean["thinking"] = {
+        "enabled": bool(thinking.get("enabled")),
+        "effort": effort if effort in THINKING_EFFORTS else "medium",
+        "self_review": bool(thinking.get("self_review", True)),
+    }
+    clean["ask_user"] = bool(data.get("ask_user"))
     tools = []
     for ref in data.get("tools") or []:
         ref = str(ref).strip()

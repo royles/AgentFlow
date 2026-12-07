@@ -87,9 +87,37 @@ CREATE TABLE IF NOT EXISTS steps (
     finished_at INTEGER,
     tokens_in INTEGER NOT NULL DEFAULT 0,
     tokens_out INTEGER NOT NULL DEFAULT 0,
-    judgement TEXT NOT NULL DEFAULT ''
+    judgement TEXT NOT NULL DEFAULT '',
+    thoughts TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS steps_run ON steps(run_id, started_at);
+CREATE TABLE IF NOT EXISTS questions (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    root_run_id TEXT NOT NULL,
+    step_id TEXT NOT NULL DEFAULT '',
+    flow_id TEXT NOT NULL DEFAULT '',
+    flow_name TEXT NOT NULL DEFAULT '',
+    node_id TEXT NOT NULL DEFAULT '',
+    agent TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL,
+    choices TEXT NOT NULL DEFAULT '[]',
+    assumptions TEXT NOT NULL DEFAULT '[]',
+    multiple INTEGER NOT NULL DEFAULT 0,
+    allow_other INTEGER NOT NULL DEFAULT 1,
+    username TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    answer TEXT NOT NULL DEFAULT '',
+    answered_by TEXT NOT NULL DEFAULT '',
+    answered_via TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    answered_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS questions_user ON questions(username, status, created_at);
+CREATE INDEX IF NOT EXISTS questions_run ON questions(root_run_id, status);
 CREATE TABLE IF NOT EXISTS schedules (
     id TEXT PRIMARY KEY,
     flow_id TEXT NOT NULL,
@@ -216,7 +244,7 @@ CREATE TABLE IF NOT EXISTS flow_versions (
 
 def _add_missing_columns(conn: sqlite3.Connection) -> None:
     """Databases made by earlier versions lack columns added since; there is no migration framework."""
-    for table, column, definition in (("runs", "outcome", "TEXT NOT NULL DEFAULT ''"),):
+    for table, column, definition in (("runs", "outcome", "TEXT NOT NULL DEFAULT ''"), ("steps", "thoughts", "TEXT NOT NULL DEFAULT '{}'")):
         have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         if column not in have:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")

@@ -32,6 +32,11 @@ def functional(spec: dict) -> dict:
         # Specs saved before approvals existed have neither field; leaving the defaults out keeps them equal.
         if node.get("type") == "agent" and isinstance(data, dict) and not (data.get("approval") or {}).get("tools"):
             data.pop("approval", None)
+        if node.get("type") == "agent" and isinstance(data, dict):
+            if not (data.get("thinking") or {}).get("enabled"):
+                data.pop("thinking", None)
+            if not data.get("ask_user"):
+                data.pop("ask_user", None)
     if clean.get("approval_policy") == flowspec.policy(None):
         clean.pop("approval_policy", None)
     return clean
@@ -84,6 +89,13 @@ def diff(old_spec: dict | None, old_goal: str, new_spec: dict, new_goal: str) ->
                 changes.append(f"{label} no longer consults {names.get(other, other)}.")
         if bool(a.get("router")) != bool(b.get("router")):
             changes.append(f"{label}: {'is now' if b.get('router') else 'is no longer'} a router.")
+        think_a, think_b = a.get("thinking") or {}, b.get("thinking") or {}
+        if bool(think_a.get("enabled")) != bool(think_b.get("enabled")):
+            changes.append(f"{label}: thinking {'on' if think_b.get('enabled') else 'off'}.")
+        elif think_b.get("enabled") and think_a != think_b:
+            changes.append(f"{label}: thinking now {think_b.get('effort')}, self-review {'on' if think_b.get('self_review') else 'off'}.")
+        if bool(a.get("ask_user")) != bool(b.get("ask_user")):
+            changes.append(f"{label}: {'can now' if b.get('ask_user') else 'can no longer'} ask the user for input.")
         asked_a, asked_b = a.get("approval", {}).get("tools", []), b.get("approval", {}).get("tools", [])
         newly = [ref for ref in asked_b if ref not in asked_a]
         no_longer = [ref for ref in asked_a if ref not in asked_b]

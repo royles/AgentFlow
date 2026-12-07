@@ -203,6 +203,9 @@ def _back_to_running(run_ids: set[str]) -> None:
             waiting = conn.execute(
                 "SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND (run_id = ? OR root_run_id = ?)", (run_id, run_id)
             ).fetchone()[0]
+            waiting += conn.execute(
+                "SELECT COUNT(*) FROM questions WHERE status = 'pending' AND (run_id = ? OR root_run_id = ?)", (run_id, run_id)
+            ).fetchone()[0]
             if not waiting:
                 conn.execute("UPDATE runs SET status = 'running' WHERE id = ? AND status = 'waiting'", (run_id,))
 
@@ -610,6 +613,9 @@ def judge_notes(run_id: str) -> str:
             lines.append(f"- {what}: sent back for changes ({row['note'] or 'no comment'}).")
         else:
             lines.append(f"- {what}: {row['status']} ({row['note'] or 'no reason given'}). It was not performed.")
+    from backend import questions
+
+    lines += [line for line in questions.judge_notes(run_id).splitlines() if line]
     return "\n".join(lines)
 
 

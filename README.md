@@ -174,6 +174,16 @@ An admin sets delivery on the same page (or with `AGENTFLOW_*` variables; see `.
 
 Each flow's **Request** (input) node has four ticks: **UX** (the web app chat), **API** (REST with an API token), **MCP** (MCP clients) and **Schedule** (runs set up on the Schedules page). Only the ticked ways can start a run; anything else is refused with a plain message, and no conversation, run or schedule is created for it. The flow's MCP entry is hidden from `list_flows` when MCP is off, and `describe_flow` says where requests may come from. A flow must keep at least one way on. Flows that call other flows are not requests and are not affected. Changing the ticks is a version change ("Requests now accepted from MCP.").
 
+## Thinking, self-review and questions
+
+**Thinking.** In the designer, an agent can have thinking turned on (effort low, medium or high). The model's reasoning is kept in the trace. With self-review on (the default when thinking is on), the agent checks its draft against its tool results and revises it once if it finds a problem.
+
+**Asking the user.** Agents have an `ask_user` tool: a free-text question, a choice (single or multiple), or a list of assumptions. For assumptions the agent lists what it believes without facts or evidence, and you mark each as correct, not quite (with the right answer) or don't know. The run waits in `waiting` until answered, using the approval timeout; an unanswered question tells the agent to carry on and state its assumptions. Notifications (email, Slack, SMS) are not sent for questions yet; they show in Chat, Runs and Approvals.
+
+Over the API a run returns `pending_questions`; answer with `POST /api/questions/{id}/answer` (`choices`, `text`, or `items`) or the MCP tool `answer_question`.
+
+**What is happening now.** The trace shows a "Right now" panel for a running run: the model being waited on or the tool call in flight, with a live timer. Running tool calls appear as soon as they start. Finished steps show model and tool time. Slow MCP servers fail after 15 s to connect or 120 s to answer, and are not retried for 60 s.
+
 ## Calling flows
 
 The **API & MCP** page makes tokens and shows ready-to-paste snippets.

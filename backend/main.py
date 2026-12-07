@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, approvals, builtin_tools, designer, executor, flow_service, flows, mcp_servers, model_settings, model_test, notify, runs, schedules, security, templates, transfer, versions,
+    accesslog, approvals, builtin_tools, designer, executor, flow_service, flows, mcp_servers, model_settings, model_test, notify, questions, runs, schedules, security, templates, transfer, versions,
 )
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
@@ -422,6 +422,32 @@ def list_grants(everyone: bool = False) -> dict:
 @app.delete("/api/approval-grants/{grant_id}")
 def revoke_grant(grant_id: str) -> dict:
     return _call(lambda: approvals.revoke_grant(grant_id))
+
+
+# --- questions from agents -----------------------------------------------------------------------
+
+@app.get("/api/questions")
+def list_questions(status: str = "pending", limit: int = 50, offset: int = 0, everyone: bool = False) -> dict:
+    """Questions agents have put to you. status is pending (needs you) or history."""
+    return _call(lambda: questions.list_questions(status, limit, offset, everyone))
+
+
+@app.get("/api/questions/count")
+def count_questions() -> dict:
+    return _call(lambda: {"pending": questions.pending_count()})
+
+
+@app.get("/api/questions/{question_id}")
+def get_question(question_id: str) -> dict:
+    return _call(lambda: questions.get(question_id))
+
+
+@app.post("/api/questions/{question_id}/answer")
+def answer_question(question_id: str, payload: dict) -> dict:
+    """Answer an agent's question: `choices` (a list of the options picked) and/or `text`. For a list of assumptions, `items`: a list of
+    {id, response: confirm|correct|unknown, text}, one for each assumption."""
+    return _call(lambda: questions.answer(
+        question_id, payload.get("choices"), str(payload.get("text") or ""), via="api" if _source(payload) == "api" else "ui", items=payload.get("items")))
 
 
 # --- notifications -----------------------------------------------------------------------------

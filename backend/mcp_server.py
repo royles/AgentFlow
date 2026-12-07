@@ -9,7 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
-from backend import approvals, flow_service, flowspec, flows, runs
+from backend import approvals, flow_service, flowspec, flows, questions, runs
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import mcp_allowed_hosts
 
@@ -65,12 +65,23 @@ def _ask(item: dict) -> dict:
     }
 
 
+def _question(item: dict) -> dict:
+    return {
+        "question_id": item["id"], "agent": item["agent"], "question": item["question"], "choices": item["choices"], "multiple": item["multiple"],
+        **({"assumptions": [{k: a[k] for k in ("id", "assumption", "evidence", "question")} for a in item["assumptions"]],
+            "how_to_answer": "answer_question with `assumptions`: one {id, response: confirm|correct|unknown, text} for each"} if item["assumptions"] else {}),
+        "allow_other": item["allow_other"], "expires_at": item["expires_at"], "answer_with": "answer_question",
+    }
+
+
 def _summary(run: dict) -> dict:
     waiting = [_ask(item) for item in run.get("pending_approvals", [])]
+    asking = [_question(item) for item in run.get("pending_questions", [])]
     return {
         "run_id": run["id"], "status": run["status"], "flow": run["flow_name"], "output": run["output"], "error": run["error"],
         "conversation_id": run["conversation_id"], "elapsed_ms": run["elapsed_ms"], "judgement": run["judgement"], "outcome": run.get("outcome", ""),
         **({"waiting_for_approval": waiting, "next": "A person must answer first: call decide_approval for each, then get_run."} if waiting else {}),
+        **({"waiting_for_input": asking, "next_input": "An agent asked the person a question: ask them, then call answer_question for each, then get_run."} if asking else {}),
         "steps": [
             {"agent": step["name"], "kind": step["kind"], "attempt": step["attempt"], "status": step["status"],
              "tools_used": [call["name"] for call in step["tool_calls"]],
@@ -111,7 +122,7 @@ def run_flow(flow: str, input: str, conversation_id: str = "", timeout_seconds: 
     used and its judge verdict, and the run_id. If the run is still going when the
     timeout passes, status is "running": call get_run later with the run_id. If an agent needs
     approval first, status is "waiting" and waiting_for_approval lists what to decide with
-    decide_approval. outcome is "partial" when a refused action meant some work was not done.
+    decide_approval. If an agent asks the person a question, status is "waiting" and waiting_for_input lists it: ask the person, then call answer_question. outcome is "partial" when a refused action meant some work was not done.
     """
     payload = {"input": input, "conversation_id": conversation_id, "wait": True, "timeout": timeout_seconds, "chat": bool(conversation_id)}
     return _summary(_guard(lambda: runs.start(flow, payload, "mcp")))
@@ -147,6 +158,19 @@ def decide_approval(approval_id: str, decision: str, note: str = "", scope: str 
     """
     item = _guard(lambda: approvals.decide(approval_id, decision, note, None, scope, expires_days, via="mcp"))
     return {"approval_id": item["id"], "status": item["status"], "decision": item["decision"], "run_id": item["root_run_id"]}
+
+
+@mcp.tool()
+def answer_question(question_id: str, text: str = "", choices: list[str] | None = None, assumptions: list[dict] | None = None) -> dict:
+    """Answer a question an agent put to the person, from a run's waiting_for_input list. Only the person who started the run can answer.
+
+    Ask the person first; do not guess their answer. If the question has choices, pass the ones they picked in `choices`
+    (one, or several when `multiple` is true); `text` is their own words, accepted when `allow_other` is true or there are no choices.
+    If the question lists assumptions, answer every one in `assumptions`: {"id": "a1", "response": "confirm" | "correct" | "unknown", "text": "what it
+    should be instead"} (text only with "correct"). "unknown" means the person cannot say, and the agent carries on with it as a stated assumption.
+    """
+    item = _guard(lambda: questions.answer(question_id, choices, text, via="mcp", items=assumptions))
+    return {"question_id": item["id"], "status": item["status"], "run_id": item["root_run_id"]}
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))

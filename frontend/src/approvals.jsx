@@ -240,3 +240,116 @@ export function ApprovalResult({ call }) {
     </span>
   )
 }
+
+export function QuestionList({ questions, onAnswered }) {
+  return (
+    <div className="approval-list question-list" aria-live="polite">
+      {questions.map((item) => (
+        <QuestionCard key={item.id} item={item} onAnswered={onAnswered} />
+      ))}
+    </div>
+  )
+}
+
+const RESPONSES = [
+  ["confirm", "Correct"],
+  ["correct", "Not quite"],
+  ["unknown", "Don't know"],
+]
+
+function QuestionCard({ item, onAnswered }) {
+  const [picked, setPicked] = useState([])
+  const [text, setText] = useState("")
+  const [replies, setReplies] = useState({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const assumptions = item.assumptions || []
+
+  function toggle(choice) {
+    setPicked((current) => (item.multiple ? (current.includes(choice) ? current.filter((c) => c !== choice) : [...current, choice]) : [choice]))
+  }
+  const ready = assumptions.length
+    ? assumptions.every((a) => replies[a.id]?.response && (replies[a.id].response !== "correct" || replies[a.id].text?.trim()))
+    : picked.length > 0 || text.trim().length > 0
+
+  async function send() {
+    setBusy(true)
+    setError("")
+    try {
+      const payload = assumptions.length
+        ? { items: assumptions.map((a) => ({ id: a.id, response: replies[a.id].response, text: replies[a.id].text || "" })) }
+        : { choices: picked, text }
+      await api.answerQuestion(item.id, payload)
+      onAnswered?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="approval-card question-card">
+      <p className="lead">{item.agent ? `${item.agent} asks` : "An agent asks"}</p>
+      <p className="question-text">{item.question}</p>
+      {assumptions.length ? (
+        <ul className="assumptions">
+          {assumptions.map((a) => {
+            const reply = replies[a.id] || {}
+            return (
+              <li key={a.id}>
+                <p>
+                  <b>{a.assumption}</b>
+                </p>
+                {a.evidence ? <p className="tiny muted">{a.evidence}</p> : null}
+                {a.question ? <p className="tiny">{a.question}</p> : null}
+                <div className="row">
+                  {RESPONSES.map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={`ghost small${reply.response === value ? " on" : ""}`}
+                      onClick={() => setReplies({ ...replies, [a.id]: { ...reply, response: value } })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {reply.response === "correct" ? (
+                  <input
+                    type="text"
+                    placeholder="What is right instead?"
+                    value={reply.text || ""}
+                    onChange={(event) => setReplies({ ...replies, [a.id]: { ...reply, text: event.target.value } })}
+                  />
+                ) : null}
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <>
+          {item.choices?.length ? (
+            <div className="choices">
+              {item.choices.map((choice) => (
+                <label key={choice} className="choice">
+                  <input type={item.multiple ? "checkbox" : "radio"} name={item.id} checked={picked.includes(choice)} onChange={() => toggle(choice)} /> {choice}
+                </label>
+              ))}
+            </div>
+          ) : null}
+          {!item.choices?.length || item.allow_other ? (
+            <textarea rows={2} placeholder={item.choices?.length ? "Or say something else" : "Your answer"} value={text} onChange={(event) => setText(event.target.value)} />
+          ) : null}
+        </>
+      )}
+      {error ? <p className="why-note">{error}</p> : null}
+      <div className="row">
+        <button type="button" disabled={!ready || busy} onClick={send}>
+          {busy ? "Sending…" : "Send answer"}
+        </button>
+        {item.expires_at ? <small className="muted">{timeLeft(item.expires_at)}</small> : null}
+      </div>
+    </section>
+  )
+}

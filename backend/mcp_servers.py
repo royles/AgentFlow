@@ -12,12 +12,13 @@ run does not list the same server for every step.
 import asyncio
 import re
 import socket
+import logging
 import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlsplit
 
 import httpx2
@@ -28,8 +29,15 @@ from backend import db, security
 from backend.builtin_tools import Tool
 from backend.errors import BadRequest, NotFound
 
+log = logging.getLogger(__name__)
 LIST_TTL = 60
 CALL_TIMEOUT = 120
+# Reaching a server and opening a session should take seconds. A server that has not answered by then is not going to,
+# so the agent hears about it quickly instead of after the full call timeout, and does not keep trying.
+CONNECT_TIMEOUT = 15
+CLOSE_TIMEOUT = 5
+# After a server fails to answer, calls to it fail at once for this long, so one dead server does not hold every agent for minutes.
+COOLDOWN_SECONDS = 60
 # A test only lists tools, so it gives up sooner (within TEST_TIMEOUT + 10 seconds) and says why,
 # before a caller such as a hub times out waiting for the answer.
 TEST_TIMEOUT = 20
@@ -37,6 +45,11 @@ MAX_RESULT_CHARS = 20_000
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _cache: dict[str, tuple[float, list[dict]]] = {}
 _cache_lock = threading.Lock()
+_unreachable: dict[str, tuple[float, str]] = {}
+
+
+class Unreachable(BadRequest):
+    """The server did not answer in time or could not be reached; trying again straight away will not help."""
 
 
 def public(row) -> dict:
@@ -125,8 +138,9 @@ def delete(server_id: str) -> None:
 @asynccontextmanager
 async def _client(row, read: float = CALL_TIMEOUT):
     headers = db.loads(row["headers"], {})
-    async with httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(min(30.0, read), read=read)) as http:
-        async with Client(streamable_http_client(row["url"], http_client=http)) as client:
+    timeout = httpx2.Timeout(min(30.0, read), connect=min(10.0, read), read=read)
+    async with httpx2.AsyncClient(headers=headers, timeout=timeout) as http:
+        async with Client(streamable_http_client(row["url"], http_client=http, terminate_on_close=False)) as client:
             yield client
 
 
@@ -147,10 +161,10 @@ def _run(coro, row, limit: float = CALL_TIMEOUT + 10):
         while isinstance(detail, BaseExceptionGroup) and detail.exceptions:
             detail = detail.exceptions[0]
         if isinstance(detail, (TimeoutError, httpx2.TimeoutException)):
-            raise BadRequest(f"MCP server {row['name']} did not answer within {int(limit)}s ({type(detail).__name__}). "
-                             f"Check that AgentFlow can reach {row['url']} from where it runs.") from None
+            raise Unreachable(f"MCP server {row['name']} did not answer within {int(limit)}s ({type(detail).__name__}). "
+                              f"Check that AgentFlow can reach {row['url']} from where it runs.") from None
         if isinstance(detail, httpx2.ConnectError):
-            raise BadRequest(_redact(f"MCP server {row['name']} could not be reached at {row['url']}: {detail}", row)) from None
+            raise Unreachable(_redact(f"MCP server {row['name']} could not be reached at {row['url']}: {detail}", row)) from None
         raise BadRequest(_redact(f"MCP server {row['name']} failed: {type(detail).__name__}: {detail}", row)) from None
 
 
@@ -189,8 +203,32 @@ def list_tools(server_id: str, fresh: bool = False, read: float = CALL_TIMEOUT) 
 
 
 async def _call(row, name: str, arguments: dict) -> str:
-    async with _client(row) as client:
-        result = await client.call_tool(name, arguments)
+    stack = AsyncExitStack()
+    started = time.monotonic()
+    opened = called = started
+    try:
+        try:
+            client = await asyncio.wait_for(stack.enter_async_context(_client(row)), CONNECT_TIMEOUT)
+        except TimeoutError:
+            raise Unreachable(f"MCP server {row['name']} did not open a session within {CONNECT_TIMEOUT}s. "
+                              f"Check that AgentFlow can reach {row['url']} from where it runs.") from None
+        opened = time.monotonic()
+        try:
+            result = await asyncio.wait_for(client.call_tool(name, arguments), CALL_TIMEOUT)
+            called = time.monotonic()
+        except TimeoutError:
+            raise Unreachable(f"The tool {name} on MCP server {row['name']} did not finish within {CALL_TIMEOUT}s.") from None
+    finally:
+        # The answer is already in hand (or the call failed); do not let a session that is slow to close hold the agent.
+        try:
+            await asyncio.wait_for(stack.aclose(), CLOSE_TIMEOUT)
+        except BaseException as problem:
+            if isinstance(problem, (KeyboardInterrupt, SystemExit)):
+                raise
+        closed = time.monotonic()
+        if closed - started > 5:
+            log.warning("slow MCP call %s on %s: open %.1fs, call %.1fs, close %.1fs", name, row["name"],
+                        opened - started, called - opened, closed - called)
     parts = []
     for block in result.content or []:
         text = getattr(block, "text", None)
@@ -207,7 +245,21 @@ def call_tool(server_id: str, name: str, arguments: dict) -> str:
     row = _row(server_id)
     if not row["enabled"]:
         raise BadRequest(f"MCP server {row['name']} is turned off.")
-    return _run(_call(row, name, arguments), row)
+    with _cache_lock:
+        down = _unreachable.get(server_id)
+    if down and time.monotonic() < down[0]:
+        wait = int(down[0] - time.monotonic()) + 1
+        raise BadRequest(f"{down[1]} It is not being tried again for another {wait}s. Do not call this server's tools again now: "
+                         "carry on without it and say what you could not get.")
+    try:
+        text = _run(_call(row, name, arguments), row)
+    except Unreachable as exc:
+        with _cache_lock:
+            _unreachable[server_id] = (time.monotonic() + COOLDOWN_SECONDS, str(exc))
+        raise BadRequest(f"{exc} Do not retry it now: carry on without it and say what you could not get.") from None
+    with _cache_lock:
+        _unreachable.pop(server_id, None)
+    return text
 
 
 def _proxy_for(url: str) -> str:

@@ -47,14 +47,19 @@ def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list
             {"type": "function", "function": {"name": tool["name"], "description": tool["description"], "parameters": tool["parameters"]}}
             for tool in tools
         ]
-    if options.get("temperature") is not None:
+    thinking = options.get("thinking")
+    if thinking:
+        # Reasoning models take an effort level and reject a temperature.
+        kwargs["reasoning_effort"] = thinking["effort"]
+    elif options.get("temperature") is not None:
         kwargs["temperature"] = options["temperature"]
     if options.get("max_tokens"):
         kwargs["max_tokens"] = options["max_tokens"]
     try:
         response = _client(creds).chat.completions.create(**kwargs)
     except OpenAIError as exc:
-        raise BadRequest(f"The OpenAI endpoint rejected the chat request: {exc}") from exc
+        hint = " This model may not support thinking; turn thinking off for this agent." if thinking else ""
+        raise BadRequest(f"The OpenAI endpoint rejected the chat request: {exc}{hint}") from exc
     if not response.choices:
         raise BadRequest("The OpenAI endpoint returned no choices.")
     message = response.choices[0].message
@@ -68,6 +73,17 @@ def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list
     usage = response.usage
     return {
         "text": (message.content or "").strip(),
+        "thinking": _thinking(message),
         "tool_calls": calls,
         "usage": {"input": getattr(usage, "prompt_tokens", 0) or 0, "output": getattr(usage, "completion_tokens", 0) or 0},
     }
+
+
+def _thinking(message) -> list[str]:
+    """The model's reasoning, when the server returns it (vLLM, Ollama, DeepSeek and others use `reasoning_content` or `reasoning`)."""
+    extra = getattr(message, "model_extra", None) or {}
+    for name in ("reasoning_content", "reasoning"):
+        value = getattr(message, name, None) or extra.get(name)
+        if isinstance(value, str) and value.strip():
+            return [value.strip()]
+    return []

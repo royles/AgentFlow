@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { api } from "../api"
-import { ApprovalList, ImpactChip } from "../approvals"
+import { ApprovalList, ImpactChip, QuestionList } from "../approvals"
 import { Icon, ago, when } from "../components"
 
 const TABS = [
@@ -66,14 +66,14 @@ export default function Approvals({ params, onChange }) {
 }
 
 function Waiting({ onChange }) {
-  const load = useCallback(() => api.listApprovals({ status: "pending" }), [])
+  const load = useCallback(() => Promise.all([api.listApprovals({ status: "pending" }), api.listQuestions({ status: "pending" })]).then(([a, q]) => ({ ...a, questions: q.questions })), [])
   const [data, error, refresh] = useLoaded(load, 4000)
   const done = () => {
     refresh()
     onChange?.()
   }
   if (!data) return error ? <p className="banner">{error}</p> : <p className="muted">Loading…</p>
-  if (data.approvals.length === 0) {
+  if (data.approvals.length === 0 && data.questions.length === 0) {
     return (
       <div className="panel empty-panel">
         <Icon name="shield" size={22} />
@@ -85,9 +85,11 @@ function Waiting({ onChange }) {
   return (
     <>
       {error ? <p className="banner">{error}</p> : null}
+      <QuestionList questions={data.questions} onAnswered={done} />
       <ApprovalList approvals={data.approvals} onDecided={done} context />
       <p className="hint">
-        Runs started from here or from a schedule wait for you. <a href={`#/runs/${data.approvals[0].root_run_id}`}>Open the oldest run</a>.
+        Runs started from here or from a schedule wait for you.
+        {data.approvals[0] ? <> <a href={`#/runs/${data.approvals[0].root_run_id}`}>Open the oldest run</a>.</> : null}
       </p>
     </>
   )
