@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { api } from "../api"
+import Peers from "../Peers"
 import { CopyButton } from "../components"
 
 // How to call flows from scripts (REST) and from agents (MCP).
@@ -156,6 +157,7 @@ export default function Connect({ user, auth, flows }) {
           <pre className="snippet-code">{`claude mcp add --transport http agentflow ${mcpUrl}`}</pre>
         )}
       </section>
+      <Peers />
     </main>
   )
 }
