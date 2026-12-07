@@ -298,7 +298,7 @@ def gate(ctx, node: dict, step_id: str, by_name: dict, calls: list[dict], agent_
     _announce("requested", list(ids.values()))
     runslots.pause(root)
     try:
-        _wait(ctx, list(ids.values()), expires)
+        _wait(ctx, list(ids.values()))
     except BaseException:
         _close(list(ids.values()), "cancelled", "The run was stopped.")
         raise
@@ -328,15 +328,16 @@ def _decline(ctx, node, step_id, tool, args, root, policy, refusals) -> Verdict:
     return Verdict(False, args, message, True, {"id": approval_id, "status": "declined", "decision": "", "by": "", "via": "limit", "note": message[:200]})
 
 
-def _wait(ctx, ids: list[str], expires: int) -> None:
+def _wait(ctx, ids: list[str]) -> None:
     while True:
         with _changed:
             _changed.wait(timeout=1.0)
         ctx.check()
-        if all(row["status"] != "pending" for row in _rows(ids)):
+        rows = _rows(ids)
+        if all(row["status"] != "pending" for row in rows):
             return
-        if db.now_ms() >= expires:
-            minutes = max(1, round((expires - min(row["created_at"] for row in _rows(ids))) / 60_000))
+        if db.now_ms() >= min(row["expires_at"] for row in rows if row["status"] == "pending"):
+            minutes = max(1, round((rows[0]["expires_at"] - rows[0]["created_at"]) / 60_000))
             _close(ids, "expired", f"after {minutes} minute{'s' if minutes != 1 else ''}")
             _announce("expired", ids)
             return

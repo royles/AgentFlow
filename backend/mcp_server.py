@@ -8,7 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
-from backend import flows, runs
+from backend import approvals, flows, runs
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import mcp_allowed_hosts
 
@@ -56,10 +56,20 @@ def _guard(func):
         raise ValueError(str(exc)) from exc
 
 
+def _ask(item: dict) -> dict:
+    return {
+        "approval_id": item["id"], "agent": item["agent"], "action": item["summary"], "tool": item["tool"]["name"], "impact": item["impact"],
+        "arguments": item["arguments"], "expires_at": item["expires_at"], "can_review": item["can_review"],
+        "grant_scopes": item["grant_scopes"], "answer_with": "decide_approval",
+    }
+
+
 def _summary(run: dict) -> dict:
+    waiting = [_ask(item) for item in run.get("pending_approvals", [])]
     return {
         "run_id": run["id"], "status": run["status"], "flow": run["flow_name"], "output": run["output"], "error": run["error"],
-        "conversation_id": run["conversation_id"], "elapsed_ms": run["elapsed_ms"], "judgement": run["judgement"],
+        "conversation_id": run["conversation_id"], "elapsed_ms": run["elapsed_ms"], "judgement": run["judgement"], "outcome": run.get("outcome", ""),
+        **({"waiting_for_approval": waiting, "next": "A person must answer first: call decide_approval for each, then get_run."} if waiting else {}),
         "steps": [
             {"agent": step["name"], "kind": step["kind"], "attempt": step["attempt"], "status": step["status"],
              "tools_used": [call["name"] for call in step["tool_calls"]],
@@ -96,7 +106,9 @@ def run_flow(flow: str, input: str, conversation_id: str = "", timeout_seconds: 
     conversation_id: pass the value from an earlier reply to continue that chat, so the
     agents see the earlier turns. Returns the output, each agent step with the tools it
     used and its judge verdict, and the run_id. If the run is still going when the
-    timeout passes, status is "running": call get_run later with the run_id.
+    timeout passes, status is "running": call get_run later with the run_id. If an agent needs
+    approval first, status is "waiting" and waiting_for_approval lists what to decide with
+    decide_approval. outcome is "partial" when a refused action meant some work was not done.
     """
     payload = {"input": input, "conversation_id": conversation_id, "wait": True, "timeout": timeout_seconds, "chat": bool(conversation_id)}
     return _summary(_guard(lambda: runs.start(flow, payload, "mcp")))
@@ -113,3 +125,15 @@ def rate_run(run_id: str, rating: str, comment: str = "") -> dict:
     """Record feedback on a run: rating "up", "down", or "none" to withdraw it, with an optional comment."""
     run = _guard(lambda: runs.rate(run_id, rating, comment))
     return {"run_id": run_id, "rating": run["rating"] or "none"}
+
+
+@mcp.tool()
+def decide_approval(approval_id: str, decision: str, note: str = "", scope: str = "tool", expires_days: int = 30) -> dict:
+    """Answer a request in a run's waiting_for_approval list. Only the person who started the run can answer.
+
+    decision: "accept" (do it this once), "review" (not yet: note says what to change, and the agent revises and asks again),
+    "always_accept" (accept, and allow this kind of action later: scope is "exact" or "tool", expires_days is how long),
+    or "reject" (do not do it: the agent finds another way, or reports what is left).
+    """
+    item = _guard(lambda: approvals.decide(approval_id, decision, note, None, scope, expires_days, via="mcp"))
+    return {"approval_id": item["id"], "status": item["status"], "decision": item["decision"], "run_id": item["root_run_id"]}

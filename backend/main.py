@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, builtin_tools, designer, executor, flows, mcp_servers, model_settings, model_test, runs, schedules, security, templates, transfer, versions,
+    accesslog, approvals, builtin_tools, designer, executor, flows, mcp_servers, model_settings, model_test, runs, schedules, security, templates, transfer, versions,
 )
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
@@ -189,6 +189,7 @@ def connect() -> dict:
             {"name": "run_flow", "description": "Run a flow on a request and wait for its output, trace and judge verdicts."},
             {"name": "get_run", "description": "Read a run started earlier."},
             {"name": "rate_run", "description": "Thumbs up or down on a run."},
+            {"name": "decide_approval", "description": "Answer an agent's request for approval: accept, review, always_accept or reject."},
         ],
     }
 
@@ -350,6 +351,42 @@ def delete_conversation(conversation_id: str) -> None:
 @app.get("/api/quality")
 def quality(flow_id: str = "", days: int = 30) -> dict:
     return _call(lambda: runs.quality(flow_id, days))
+
+
+# --- approvals ---------------------------------------------------------------------------------
+
+@app.get("/api/approvals")
+def list_approvals(status: str = "pending", limit: int = 50, offset: int = 0, everyone: bool = False) -> dict:
+    """Requests to approve what an agent wants to do. status is pending (needs you) or history."""
+    return _call(lambda: approvals.list_approvals(status, limit, offset, everyone))
+
+
+@app.get("/api/approvals/count")
+def count_approvals() -> dict:
+    return _call(lambda: {"pending": approvals.pending_count()})
+
+
+@app.get("/api/approvals/{approval_id}")
+def get_approval(approval_id: str) -> dict:
+    return _call(lambda: approvals.get_approval(approval_id))
+
+
+@app.post("/api/approvals/{approval_id}/decision")
+def decide_approval(approval_id: str, payload: dict) -> dict:
+    """Answer a request: decision is accept, review (with note, or edits), always_accept (with scope) or reject."""
+    return _call(lambda: approvals.decide(
+        approval_id, str(payload.get("decision") or ""), str(payload.get("note") or ""), payload.get("edits"),
+        str(payload.get("scope") or "tool"), payload.get("expires_days") or 30, via="api" if _source(payload) == "api" else "ui"))
+
+
+@app.get("/api/approval-grants")
+def list_grants(everyone: bool = False) -> dict:
+    return _call(lambda: {"grants": approvals.list_grants(everyone)})
+
+
+@app.delete("/api/approval-grants/{grant_id}")
+def revoke_grant(grant_id: str) -> dict:
+    return _call(lambda: approvals.revoke_grant(grant_id))
 
 
 # --- schedules ---------------------------------------------------------------------------------
