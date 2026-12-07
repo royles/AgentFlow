@@ -172,7 +172,7 @@ An admin sets delivery on the same page (or with `AGENTFLOW_*` variables; see `.
 
 ## Who can send a request
 
-Each flow's **Request** (input) node has three ticks: **UX** (the web app chat, and schedules set up in it), **API** (REST with an API token) and **MCP** (MCP clients). Only the ticked ways can start a run; anything else is refused with a plain message and no conversation or run is created. The flow's MCP entry is hidden from `list_flows` when MCP is off, and `describe_flow` says where requests may come from. A flow must keep at least one way on. Flows that call other flows are not requests and are not affected. Changing the ticks is a version change ("Requests now accepted from MCP.").
+Each flow's **Request** (input) node has four ticks: **UX** (the web app chat), **API** (REST with an API token), **MCP** (MCP clients) and **Schedule** (runs set up on the Schedules page). Only the ticked ways can start a run; anything else is refused with a plain message, and no conversation, run or schedule is created for it. The flow's MCP entry is hidden from `list_flows` when MCP is off, and `describe_flow` says where requests may come from. A flow must keep at least one way on. Flows that call other flows are not requests and are not affected. Changing the ticks is a version change ("Requests now accepted from MCP.").
 
 ## Calling flows
 
