@@ -906,3 +906,74 @@ button.danger { color: var(--danger); }
 .channel-picks legend { font-size: 0.82rem; color: var(--muted); padding: 0; margin-bottom: 0.3rem; }
 .channel-picks .check { align-items: flex-start; }
 .channel-picks .check small { display: block; color: var(--muted); font-size: 0.75rem; }
+
+/* Tool catalog */
+.section-head.sub-head, .tool-detail .sub-head { align-items: flex-start; }
+.catalog { display: grid; grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.catalog-list { display: grid; gap: 0.75rem; align-content: start; }
+.catalog-tools { display: grid; gap: 0.5rem; }
+.catalog-detail { position: sticky; top: 1rem; display: grid; gap: 1rem; }
+.chip small { color: var(--muted); margin-left: 0.15rem; }
+.tool-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; max-height: 70vh; overflow-y: auto; }
+.tool-card {
+  display: grid;
+  gap: 0.25rem;
+  width: 100%;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tool-card:hover { border-color: var(--accent); }
+.tool-card.on { border-color: var(--accent); background: var(--accent-soft); }
+.tool-card-head { display: flex; flex-wrap: wrap; gap: 0.35rem 0.6rem; align-items: center; justify-content: space-between; }
+.tool-card-text { color: var(--muted); font-size: 0.85rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.badges { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
+.kind-badge, .impact { padding: 0 0.45rem; border-radius: 4px; font-size: 0.7rem; line-height: 1.6; background: var(--sunken); color: var(--muted); }
+.kind-badge.custom { background: var(--accent-soft); color: var(--accent); }
+.kind-badge.mcp { background: var(--warn-soft); color: var(--warn); }
+.kind-badge.flow { background: var(--ok-soft); color: var(--ok); }
+.impact.warn { background: var(--warn-soft); color: var(--warn); }
+.impact.danger { background: var(--danger-soft); color: var(--danger); }
+.tool-detail h3 { margin-top: 1.2rem; }
+.logic { margin: 0.4rem 0 0; padding-left: 1.3rem; display: grid; gap: 0.35rem; font-size: 0.9rem; }
+.logic li { padding-left: 0.2rem; overflow-wrap: anywhere; }
+.code { background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.7rem 0.9rem; overflow-x: auto; font-size: 0.8rem; margin: 0.5rem 0 0; }
+.try-result { margin-top: 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem 0.75rem; }
+.try-result.ok strong { color: var(--ok); }
+.try-result.fail strong { color: var(--danger); }
+.try-result pre { margin: 0.3rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow-y: auto; font-size: 0.82rem; }
+.kind-picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.5rem; margin: 0.75rem 0 1rem; }
+.kind-card {
+  display: grid;
+  gap: 0.2rem;
+  align-content: start;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.kind-card input { position: absolute; opacity: 0; pointer-events: none; }
+.kind-card small { color: var(--muted); font-size: 0.78rem; }
+.kind-card:hover, .kind-card:focus-within { border-color: var(--accent); }
+.kind-card.on { border-color: var(--accent); background: var(--accent-soft); }
+.tool-editor h3 { margin-top: 1.2rem; }
+.tool-editor table.params input, .tool-editor table.params select { padding: 0.3rem 0.45rem; }
+.header-row { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 0.5rem; margin-bottom: 0.4rem; align-items: center; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
+.fnode.tool-node { border-color: #14b8a6; }
+.fnode.tool-node .fnode-head svg { color: #14b8a6; }
+.fnode.tool-node.selected { border-color: var(--accent); }
+@media (max-width: 60rem) {
+  .catalog { grid-template-columns: 1fr; }
+  .catalog-detail { position: static; }
+  .tool-cards { max-height: none; }
+}

@@ -1,21 +1,242 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { Field, Icon, duration } from "../components"
+import ToolEditor, { KINDS } from "./ToolEditor"
 
 const emptyServer = { name: "", url: "", header: "Authorization", value: "" }
+const FILTERS = [
+  { id: "all", label: "All" },
+  { id: "builtin", label: "Built in" },
+  { id: "custom", label: "Custom" },
+  { id: "mcp", label: "MCP servers" },
+  { id: "flow", label: "Flows" },
+]
+const KIND_NAME = { builtin: "Built in", custom: "Custom", mcp: "MCP server", flow: "Flow" }
+const IMPACT = {
+  read: ["Reads", ""],
+  external: ["Reaches outside", "warn"],
+  write: ["Changes something", "warn"],
+  destructive: ["Hard to undo", "danger"],
+  flow: ["Runs a flow", ""],
+}
 
-export default function Tools({ admin }) {
-  const [catalog, setCatalog] = useState({ builtin: [], flows: [] })
+function inputsOf(schema) {
+  const required = new Set(schema?.required || [])
+  return Object.entries(schema?.properties || {}).map(([name, spec]) => ({ name, type: spec.type || "string", description: spec.description || "", required: required.has(name) }))
+}
+
+function Badges({ tool }) {
+  const [impact, tone] = IMPACT[tool.impact] || ["", ""]
+  return (
+    <span className="badges">
+      <span className={`kind-badge ${tool.kind}`}>{tool.subtype_name || KIND_NAME[tool.kind]}</span>
+      {impact ? <span className={`impact ${tone}`}>{impact}</span> : null}
+      {tool.visibility === "public" ? <span className="impact">Shared</span> : null}
+    </span>
+  )
+}
+
+// One tool, explained: what it takes, its logic in plain steps, its code or definition, a way to try it, and where it is used.
+function ToolDetail({ reference, onPick, onEdit, onDeleted }) {
+  const [tool, setTool] = useState(null)
+  const [error, setError] = useState("")
+  const [inputs, setInputs] = useState({})
+  const [test, setTest] = useState(null)
+
+  useEffect(() => {
+    setTool(null)
+    setError("")
+    setInputs({})
+    setTest(null)
+    api
+      .toolDetail(reference)
+      .then(setTool)
+      .catch((err) => setError(err.message))
+  }, [reference])
+
+  if (error) return <section className="panel"><p className="banner">{error}</p></section>
+  if (!tool) return <section className="panel"><p className="muted">Loading…</p></section>
+
+  const params = inputsOf(tool.parameters)
+
+  async function run() {
+    setTest({ busy: true })
+    const args = Object.fromEntries(Object.entries(inputs).filter(([, value]) => value !== ""))
+    try {
+      setTest(tool.kind === "custom" ? await api.tryCustomTool({ id: tool.id, arguments: args }) : await api.tryBuiltinTool(tool.ref, args))
+    } catch (err) {
+      setTest({ ok: false, result: err.message })
+    }
+  }
+
+  async function remove() {
+    if (!window.confirm(`Delete ${tool.title}? This cannot be undone.`)) return
+    try {
+      await api.deleteCustomTool(tool.id)
+      onDeleted()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  return (
+    <section className="panel tool-detail" aria-label={`${tool.title} in detail`}>
+      <div className="sub-head">
+        <div>
+          <h2>{tool.title}</h2>
+          <Badges tool={tool} />
+        </div>
+        {tool.kind === "custom" && tool.can_edit ? (
+          <div className="row">
+            <button type="button" className="secondary small" onClick={() => onEdit(tool.definition)}>
+              <Icon name="edit" size={13} /> Edit
+            </button>
+            <button type="button" className="ghost small" onClick={remove} aria-label="Delete tool">
+              <Icon name="trash" size={13} />
+            </button>
+          </div>
+        ) : null}
+      </div>
+      <p>{tool.description}</p>
+      <p className="tiny muted">
+        {tool.kind === "mcp" || tool.kind === "flow" ? "Used as " : "Agents see it as "}
+        <code>{tool.kind === "custom" || tool.kind === "builtin" ? tool.name : tool.ref}</code>
+        {tool.kind === "custom" ? (
+          <>
+            {" "}
+            · reference <code>{tool.ref}</code> · owned by {tool.owner}
+          </>
+        ) : null}
+      </p>
+
+      <h3>What it takes</h3>
+      {params.length ? (
+        <table className="grid">
+          <thead>
+            <tr>
+              <th>Input</th>
+              <th>Type</th>
+              <th>Needed</th>
+              <th>What it is</th>
+            </tr>
+          </thead>
+          <tbody>
+            {params.map((item) => (
+              <tr key={item.name}>
+                <td>
+                  <code>{item.name}</code>
+                </td>
+                <td>{item.type === "boolean" ? "yes / no" : item.type === "string" ? "text" : item.type}</td>
+                <td>{item.required ? "yes" : "no"}</td>
+                <td>{item.description}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="muted tiny">{tool.kind === "mcp" && !tool.tools?.length ? "Nothing listed." : tool.ref.includes("/") || tool.kind !== "mcp" ? "No inputs." : "Each tool below has its own inputs."}</p>
+      )}
+
+      <h3>How it works</h3>
+      <ol className="logic">
+        {tool.steps.map((step, index) => (
+          <li key={index}>{step}</li>
+        ))}
+      </ol>
+
+      {tool.kind === "mcp" && !tool.ref.includes("/") ? (
+        <>
+          <h3>Tools on this server</h3>
+          <ul className="tool-list">
+            {tool.tools.map((item) => (
+              <li key={item.ref}>
+                <button type="button" className="link" onClick={() => onPick(item.ref)}>
+                  {item.title || item.name}
+                </button>
+                <span>{item.description}</span>
+              </li>
+            ))}
+            {tool.tools.length === 0 ? <li className="muted">The server lists no tools.</li> : null}
+          </ul>
+        </>
+      ) : null}
+
+      {tool.code ? (
+        <details className="advanced">
+          <summary>
+            <Icon name="code" size={13} /> Show the code
+          </summary>
+          <pre className="code">{tool.code}</pre>
+        </details>
+      ) : null}
+
+      {tool.can_try ? (
+        <>
+          <h3>Try it</h3>
+          <div className="form-grid">
+            {params.map((item) => (
+              <Field key={item.name} label={`${item.name}${item.required ? "" : " (optional)"}`} hint={item.description}>
+                <input value={inputs[item.name] ?? ""} onChange={(event) => setInputs({ ...inputs, [item.name]: event.target.value })} />
+              </Field>
+            ))}
+          </div>
+          <div className="row">
+            <button type="button" className="secondary" onClick={run} disabled={test?.busy}>
+              <Icon name="play" size={13} /> {test?.busy ? "Running…" : "Run it"}
+            </button>
+          </div>
+          {test && !test.busy ? (
+            <div className={`try-result ${test.ok ? "ok" : "fail"}`}>
+              <strong>{test.ok ? "Worked" : "Failed"}</strong>
+              <pre>{test.result}</pre>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+
+      <h3>Used in</h3>
+      {tool.used_by.length ? (
+        <ul className="tool-list">
+          {tool.used_by.map((flow) => (
+            <li key={flow.id}>
+              <a href={`#/flow/${flow.id}/design`}>{flow.name}</a>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted tiny">No flow uses it yet. Add it to an agent's tools, or drop a Tool step on the canvas in the designer.</p>
+      )}
+    </section>
+  )
+}
+
+export default function Tools({ admin, params = {} }) {
+  const [tools, setTools] = useState([])
   const [servers, setServers] = useState([])
   const [form, setForm] = useState(emptyServer)
   const [results, setResults] = useState({})
   const [error, setError] = useState("")
+  const [filter, setFilter] = useState("all")
+  const [search, setSearch] = useState("")
+  const [selected, setSelected] = useState(params.ref || "")
+  const [editing, setEditing] = useState(null)
 
   const load = useCallback(() => {
-    api.tools().then(setCatalog).catch((err) => setError(err.message))
+    api.toolCatalog().then((reply) => setTools(reply.tools)).catch((err) => setError(err.message))
     api.listMcpServers().then((reply) => setServers(reply.servers)).catch((err) => setError(err.message))
   }, [])
   useEffect(load, [load])
+  useEffect(() => {
+    if (params.ref) setSelected(params.ref)
+  }, [params.ref])
+
+  const shown = useMemo(() => {
+    const words = search.toLowerCase().split(/\s+/).filter(Boolean)
+    return tools.filter(
+      (tool) => (filter === "all" || tool.kind === filter) && words.every((word) => `${tool.title} ${tool.name} ${tool.description} ${tool.subtype_name || ""}`.toLowerCase().includes(word)),
+    )
+  }, [tools, filter, search])
+  const counts = useMemo(() => Object.fromEntries(FILTERS.map((item) => [item.id, item.id === "all" ? tools.length : tools.filter((tool) => tool.kind === item.id).length])), [tools])
 
   async function run(action) {
     setError("")
@@ -49,26 +270,97 @@ export default function Tools({ admin }) {
 
   return (
     <main className="workspace">
-      <div className="section-head">
-        <h1>Tools</h1>
-        <p>
-          What agents can use. Pick tools for each agent in the designer. Tool results are treated as information, never as instructions, and every call is
-          recorded in the run's trace.
-        </p>
+      <div className="section-head sub-head">
+        <div>
+          <h1>Tools</h1>
+          <p>
+            Everything agents and flows can use, in one catalog: built in, your own, MCP servers and other flows. Open any tool to see how it works. Tool results are treated as
+            information, never as instructions, and every call is recorded in the run's trace.
+          </p>
+        </div>
+        <button type="button" onClick={() => setEditing({ tool: null })}>
+          <Icon name="plus" /> New tool
+        </button>
       </div>
       {error ? <p className="banner">{error}</p> : null}
 
-      <section className="panel">
-        <h2>Built in</h2>
-        <ul className="tool-list">
-          {catalog.builtin.map((tool) => (
-            <li key={tool.ref}>
-              <code>{tool.ref}</code>
-              <span>{tool.description}</span>
-            </li>
-          ))}
-        </ul>
-      </section>
+      {editing ? (
+        <ToolEditor
+          key={editing.tool?.id || "new"}
+          tool={editing.tool}
+          onCancel={() => setEditing(null)}
+          onSaved={(saved) => {
+            setEditing(null)
+            setSelected(saved.ref)
+            load()
+          }}
+        />
+      ) : null}
+
+      <div className="catalog">
+        <section className="panel catalog-list">
+          <div className="catalog-tools">
+            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search tools" aria-label="Search tools" />
+            <div className="chips" role="group" aria-label="Kind of tool">
+              {FILTERS.map((item) => (
+                <button key={item.id} type="button" className={`chip${filter === item.id ? " on" : ""}`} aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}>
+                  {item.label} <small>{counts[item.id]}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+          <ul className="tool-cards">
+            {shown.map((tool) => (
+              <li key={tool.ref}>
+                <button type="button" className={`tool-card${selected === tool.ref ? " on" : ""}`} onClick={() => setSelected(tool.ref)} aria-pressed={selected === tool.ref}>
+                  <span className="tool-card-head">
+                    <strong>{tool.title}</strong>
+                    <Badges tool={tool} />
+                  </span>
+                  <span className="tool-card-text">{tool.description}</span>
+                  <small className="muted">{tool.used_by ? `Used in ${tool.used_by} flow${tool.used_by === 1 ? "" : "s"}` : "Not used yet"}</small>
+                </button>
+              </li>
+            ))}
+            {shown.length === 0 ? (
+              <li className="muted">
+                {tools.length === 0 ? "Loading…" : "No tool matches."}{" "}
+                {filter === "custom" || search ? (
+                  <button type="button" className="link" onClick={() => setEditing({ tool: null })}>
+                    Make one
+                  </button>
+                ) : null}
+              </li>
+            ) : null}
+          </ul>
+        </section>
+        <div className="catalog-detail">
+          {selected ? (
+            <ToolDetail
+              reference={selected}
+              onPick={setSelected}
+              onEdit={(tool) => setEditing({ tool })}
+              onDeleted={() => {
+                setSelected("")
+                load()
+              }}
+            />
+          ) : (
+            <section className="panel">
+              <h2>Pick a tool</h2>
+              <p className="hint">Choose one on the left to see what it takes, how it works step by step, and to try it. Or make your own:</p>
+              <div className="kind-picker">
+                {KINDS.map((kind) => (
+                  <button key={kind.id} type="button" className="kind-card" onClick={() => setEditing({ tool: null })}>
+                    <strong>{kind.name}</strong>
+                    <small>{kind.blurb}</small>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
 
       <section className="panel">
         <h2>MCP servers</h2>
@@ -168,23 +460,6 @@ export default function Tools({ admin }) {
         ) : null}
       </section>
 
-      <section className="panel">
-        <h2>Flows as tools</h2>
-        <p className="hint">
-          Any flow you can see can be a tool for an agent in another flow (<code>flow:&lt;id&gt;</code>), so a big job can be split into flows that each do
-          one thing well. Nesting stops at three levels.
-        </p>
-        <ul className="tool-list">
-          {catalog.flows.map((item) => (
-            <li key={item.ref}>
-              <code>{item.ref}</code>
-              <span>
-                <b>{item.name}</b> {item.description}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
     </main>
   )
 }

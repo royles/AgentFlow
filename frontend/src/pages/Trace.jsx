@@ -2,7 +2,7 @@ import { useState } from "react"
 import { ApprovalResult } from "../approvals"
 import { Icon, JudgementDetail, Status, Text, Verdict, duration } from "../components"
 
-const KIND_LABEL = { collaborator: "consulted", subflow: "sub-flow", checkpoint: "approval check" }
+const KIND_LABEL = { collaborator: "consulted", subflow: "sub-flow", checkpoint: "approval check", tool: "tool step" }
 
 // Everything a run did: the run's verdict, then each agent step with its tool calls,
 // route, judge verdict and gate retries. Consulted agents sit under the agent that asked.

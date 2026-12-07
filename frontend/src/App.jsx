@@ -241,7 +241,7 @@ function Workspace({ user, auth, onSignOut }) {
         {route.name === "notifications" ? <Page><Notifications admin={admin} onChange={refreshPrefs} /></Page> : null}
         {route.name === "schedules" ? <Page><Schedules flows={flows} params={route.params} /></Page> : null}
         {route.name === "quality" ? <Page><Quality flows={flows} params={route.params} /></Page> : null}
-        {route.name === "tools" ? <Page><Tools admin={admin} /></Page> : null}
+        {route.name === "tools" ? <Page><Tools admin={admin} params={route.params} /></Page> : null}
         {route.name === "models" && admin ? <Page><Models /></Page> : null}
         {route.name === "connect" ? <Page><Connect user={user} auth={auth} flows={flows} /></Page> : null}
         {route.name === "access" ? <Page><Access user={user} /></Page> : null}

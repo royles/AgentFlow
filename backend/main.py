@@ -197,7 +197,7 @@ def list_tools() -> dict:
     return {
         "builtin": [tool.public() for tool in builtin_tools.BUILTINS.values()],
         "mcp_servers": [server for server in mcp_servers.list_servers() if server["enabled"]],
-        "custom": [{**item, "parameters": custom_tools.schema(custom_tools.get(item["id"])["params"])} for item in custom_tools.list_tools()],
+        "custom": [{**item, "parameters": tool.parameters, "annotations": tool.annotations} for item in custom_tools.list_tools() for tool in [custom_tools.as_tool(item["id"])]],
         "flows": [{"ref": f"flow:{item['id']}", "name": item["name"], "description": item["description"]} for item in flows.list_flows()],
     }
 

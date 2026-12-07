@@ -80,6 +80,26 @@ function CheckNode({ data, selected }) {
   )
 }
 
+function ToolNode({ data, selected }) {
+  const arguments_ = Object.entries(data.arguments || {})
+  return (
+    <div className={`fnode tool-node${selected ? " selected" : ""}`}>
+      <Handle id="in" type="target" position={Position.Left} />
+      <div className="fnode-head">
+        <Icon name="wrench" size={14} />
+        <strong>{data.name || "Tool"}</strong>
+      </div>
+      <p className="fnode-role">{data.tool ? toolLabel(data.tool) : "Choose a tool"}</p>
+      <div className="fnode-tags">
+        <span className="tag">no model</span>
+        {data.ask_first ? <span className="tag ask">asks first</span> : null}
+        {arguments_.length ? <span className="tag">{arguments_.length} argument{arguments_.length === 1 ? "" : "s"}</span> : null}
+      </div>
+      <Handle id="out" type="source" position={Position.Right} />
+    </div>
+  )
+}
+
 function InputNode({ data, selected }) {
   const channels = data.channels || CHANNELS.map((item) => item.id)
   return (
@@ -114,13 +134,14 @@ function OutputNode({ data, selected }) {
 }
 
 // React Flow styles its own "input" and "output" node types, so the canvas uses its own names.
-const NODE_TYPES = { agent: AgentNode, approval: CheckNode, start: InputNode, finish: OutputNode }
-const TO_VIEW = { agent: "agent", approval: "approval", input: "start", output: "finish" }
-const TO_SPEC = { agent: "agent", approval: "approval", start: "input", finish: "output" }
+const NODE_TYPES = { agent: AgentNode, tool: ToolNode, approval: CheckNode, start: InputNode, finish: OutputNode }
+const TO_VIEW = { agent: "agent", tool: "tool", approval: "approval", input: "start", output: "finish" }
+const TO_SPEC = { agent: "agent", tool: "tool", approval: "approval", start: "input", finish: "output" }
 
 function toolLabel(ref) {
   if (ref.startsWith("mcp:")) return ref.slice(4)
   if (ref.startsWith("flow:")) return "flow"
+  if (ref.startsWith("custom:")) return "custom tool"
   return ref.replace(/_/g, " ")
 }
 
@@ -130,7 +151,7 @@ function toView(spec, editable) {
     type: TO_VIEW[node.type],
     position: node.position,
     data: node.type === "agent" ? { ...AGENT_DEFAULTS, ...node.data } : node.data,
-    deletable: editable && (node.type === "agent" || node.type === "approval"),
+    deletable: editable && ["agent", "tool", "approval"].includes(node.type),
   }))
   const edges = spec.edges.map((edge) => flowEdge(edge))
   return { nodes, edges }
@@ -244,7 +265,7 @@ function DesignerInner({ id, admin, onChange }) {
   const [meta, setMeta] = useState(null)
   const [nodes, setNodes, onNodesChange] = useNodesState([])
   const [edges, setEdges, onEdgesChange] = useEdgesState([])
-  const [catalog, setCatalog] = useState({ builtin: [], mcp_servers: [], flows: [] })
+  const [catalog, setCatalog] = useState({ builtin: [], custom: [], mcp_servers: [], flows: [] })
   const [users, setUsers] = useState(null)
   const [check, setCheck] = useState({ ok: true })
   const [saved, setSaved] = useState("")
@@ -463,6 +484,20 @@ function DesignerInner({ id, admin, onChange }) {
     setTimeout(() => fitView({ padding: 0.2, duration: 300 }), 50)
   }
 
+  function addToolStep() {
+    const box = canvas.current?.getBoundingClientRect()
+    const centre = box ? screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) : { x: 0, y: 0 }
+    const taken = new Set(nodes.map((node) => node.id))
+    let n = nodes.filter((node) => node.type === "tool").length + 1
+    while (taken.has(`tool_${n}`)) n += 1
+    const spot = { x: centre.x - 110, y: centre.y - 40 }
+    const crowded = () => nodes.some((other) => Math.abs(other.position.x - spot.x) < 240 && Math.abs(other.position.y - spot.y) < 110)
+    for (let tries = 0; tries < 20 && crowded(); tries += 1) spot.y += 130
+    const node = { id: `tool_${n}`, type: "tool", position: spot, data: { name: n > 1 ? `Tool ${n}` : "Tool", tool: "", arguments: {}, ask_first: false }, deletable: true, selected: true }
+    setNodes((current) => [...current.map((item) => ({ ...item, selected: false })), node])
+    setTimeout(() => fitView({ padding: 0.2, duration: 300 }), 50)
+  }
+
   function patchNode(nodeId, changes) {
     setNodes((current) => current.map((node) => (node.id === nodeId ? { ...node, data: { ...node.data, ...changes } } : node)))
   }
@@ -645,7 +680,7 @@ function DesignerInner({ id, admin, onChange }) {
           >
             <Background gap={20} />
             <Controls showInteractive={false} />
-            <MiniMap pannable zoomable nodeColor={(node) => (node.type === "agent" ? "#818cf8" : node.type === "approval" ? "#f59e0b" : "#a1a1aa")} />
+            <MiniMap pannable zoomable nodeColor={(node) => (node.type === "agent" ? "#818cf8" : node.type === "approval" ? "#f59e0b" : node.type === "tool" ? "#14b8a6" : "#a1a1aa")} />
             {editing ? (
               <Panel position="top-left" className="palette">
                 <button type="button" className="secondary small" onClick={() => addAgent()}>
@@ -660,6 +695,9 @@ function DesignerInner({ id, admin, onChange }) {
                   onClick={() => addAgent({ name: "Reviewed writer", gate: { enabled: true, threshold: 0.8, max_retries: 2 } })}
                 >
                   <Icon name="scale" size={13} /> Gated agent
+                </button>
+                <button type="button" className="secondary small" onClick={addToolStep} title="Run one tool directly, with no model deciding, and pass its result on">
+                  <Icon name="wrench" size={13} /> Tool
                 </button>
                 <button
                   type="button"
@@ -704,6 +742,18 @@ function DesignerInner({ id, admin, onChange }) {
                 onChange={(changes) => patchNode(selectedNode.id, changes)}
                 onDelete={() => {
                   onNodesDelete([selectedNode])
+                  setNodes((current) => current.filter((node) => node.id !== selectedNode.id))
+                  setEdges((current) => current.filter((edge) => edge.source !== selectedNode.id && edge.target !== selectedNode.id))
+                }}
+              />
+            ) : null}
+            {selectedNode?.type === "tool" ? (
+              <ToolStepInspector
+                node={selectedNode}
+                catalog={catalog}
+                flowId={flow.id}
+                onChange={(changes) => patchNode(selectedNode.id, changes)}
+                onDelete={() => {
                   setNodes((current) => current.filter((node) => node.id !== selectedNode.id))
                   setEdges((current) => current.filter((edge) => edge.source !== selectedNode.id && edge.target !== selectedNode.id))
                 }}
@@ -1037,6 +1087,21 @@ function AgentInspector({ node, nodes, edges, catalog, flowId, onChange, onDelet
           </label>
         ))}
       </div>
+      <p className="label-small">Custom tools</p>
+      {catalog.custom.length ? (
+        <div className="tool-picks">
+          {catalog.custom.map((tool) => (
+            <label key={tool.ref} className="check" title={tool.description}>
+              <input type="checkbox" checked={data.tools.includes(tool.ref)} onChange={() => onChange({ tools: toggle(data.tools, tool.ref) })} />
+              {tool.name}
+            </label>
+          ))}
+        </div>
+      ) : (
+        <p className="hint">
+          Make your own on the <a href="#/tools">Tools</a> page: call a web service, ask the model, calculate or fill in text.
+        </p>
+      )}
       {catalog.mcp_servers.length ? (
         <>
           <p className="label-small">MCP servers</p>
@@ -1148,6 +1213,10 @@ function AskFirst({ data, others, catalog, flowTools, onChange }) {
     if (builtin) rows.push({ ref, label: builtin.title || builtin.name, hint: note(builtin.annotations), quiet: Boolean(builtin.annotations?.readOnlyHint) })
     else if (ref.startsWith("mcp:")) rows.push({ ref, label: ref.slice(4).replace("/", " / "), hint: ref.includes("/") ? "Tool on an MCP server" : "Every tool on this MCP server" })
     else if (ref.startsWith("flow:")) rows.push({ ref, label: flowTools.find((item) => item.ref === ref)?.name || "Another flow", hint: "Runs another flow" })
+    else if (ref.startsWith("custom:")) {
+      const custom = (catalog.custom || []).find((item) => item.ref === ref)
+      rows.push({ ref, label: custom?.name || "Custom tool", hint: custom?.annotations ? note(custom.annotations) : "Custom tool", quiet: Boolean(custom?.annotations?.readOnlyHint && !custom?.annotations?.openWorldHint) })
+    }
   }
   for (const id of data.collaborators) {
     const other = others.find((item) => item.id === id)
@@ -1182,6 +1251,149 @@ function AskFirst({ data, others, catalog, flowTools, onChange }) {
         ))}
       </div>
     </>
+  )
+}
+
+const toolRows = (schema) => {
+  const required = new Set(schema?.required || [])
+  return Object.entries(schema?.properties || {}).map(([name, spec]) => ({ name, description: spec?.description || "", type: spec?.type || "string", required: required.has(name) }))
+}
+
+// A step that runs one tool directly. The arguments are text: {{input}} is the previous step's output,
+// {{request}} the original request, and {{input.field}} one field when the output is JSON.
+function ToolStepInspector({ node, catalog, flowId, onChange, onDelete }) {
+  const data = node.data
+  const [list, setList] = useState(null)
+  const [error, setError] = useState("")
+  const serverId = data.tool.startsWith("mcp:") ? data.tool.slice(4).split("/")[0] : ""
+  useEffect(() => {
+    setList(null)
+    setError("")
+    if (serverId) api.mcpServerTools(serverId).then((reply) => setList(reply.tools)).catch((err) => setError(err.message))
+  }, [serverId])
+
+  const chosen = useMemo(() => {
+    if (!data.tool) return null
+    if (serverId) {
+      const found = (list || []).find((item) => `mcp:${serverId}/${item.name}` === data.tool)
+      return found ? { title: found.title || found.name, description: found.description, parameters: found.parameters } : null
+    }
+    const found = [...catalog.builtin, ...(catalog.custom || [])].find((item) => item.ref === data.tool)
+    if (found) return { title: found.title || found.name, description: found.description, parameters: found.parameters }
+    const flowTool = catalog.flows.find((item) => item.ref === data.tool)
+    return flowTool ? { title: flowTool.name, description: flowTool.description, parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] } } : null
+  }, [data.tool, serverId, list, catalog])
+
+  const rows = toolRows(chosen?.parameters)
+  const single = rows.length === 1 && rows[0].required
+  const pick = (ref) => {
+    const found = [...catalog.builtin, ...(catalog.custom || [])].find((item) => item.ref === ref) || catalog.flows.find((item) => item.ref === ref)
+    const title = found?.title || found?.name
+    onChange({ tool: ref, arguments: {}, ...(title && /^Tool( \d+)?$/.test(data.name) ? { name: title } : {}) })
+  }
+  const setArgument = (name, value) => onChange({ arguments: { ...data.arguments, [name]: value } })
+
+  return (
+    <section>
+      <div className="sub-head">
+        <h2>Tool step</h2>
+        <button type="button" className="ghost small" onClick={onDelete}>
+          <Icon name="trash" size={13} /> Remove
+        </button>
+      </div>
+      <p className="hint">
+        Runs one tool directly, with no model deciding anything, and passes the result on. Use it for steps that should always happen the same way. If it fails, the run stops
+        and says why.
+      </p>
+      <Field label="Name">
+        <input value={data.name} onChange={(event) => onChange({ name: event.target.value })} maxLength={60} />
+      </Field>
+      <Field label="Tool">
+        <select value={serverId ? `mcp:${serverId}` : data.tool} onChange={(event) => (event.target.value.startsWith("mcp:") ? onChange({ tool: event.target.value, arguments: {} }) : pick(event.target.value))}>
+          <option value="">Choose a tool…</option>
+          <optgroup label="Built in">
+            {catalog.builtin.map((tool) => (
+              <option key={tool.ref} value={tool.ref}>
+                {tool.title || tool.name}
+              </option>
+            ))}
+          </optgroup>
+          {catalog.custom?.length ? (
+            <optgroup label="Custom">
+              {catalog.custom.map((tool) => (
+                <option key={tool.ref} value={tool.ref}>
+                  {tool.name}
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
+          {catalog.mcp_servers.length ? (
+            <optgroup label="MCP servers">
+              {catalog.mcp_servers.map((server) => (
+                <option key={server.id} value={`mcp:${server.id}`}>
+                  {server.name}…
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
+          {catalog.flows.filter((item) => item.ref !== `flow:${flowId}`).length ? (
+            <optgroup label="Flows">
+              {catalog.flows
+                .filter((item) => item.ref !== `flow:${flowId}`)
+                .map((item) => (
+                  <option key={item.ref} value={item.ref}>
+                    {item.name}
+                  </option>
+                ))}
+            </optgroup>
+          ) : null}
+        </select>
+      </Field>
+      {serverId ? (
+        <Field label="Tool on the server">
+          <select value={data.tool.includes("/") ? data.tool : ""} onChange={(event) => onChange({ tool: event.target.value || `mcp:${serverId}`, arguments: {} })}>
+            <option value="">{list === null && !error ? "Loading…" : "Choose…"}</option>
+            {(list || []).map((item) => (
+              <option key={item.name} value={`mcp:${serverId}/${item.name}`}>
+                {item.title || item.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : null}
+      {error ? <p className="tiny why-note">{error}</p> : null}
+      {chosen ? <p className="hint">{chosen.description}</p> : null}
+      {data.tool ? (
+        <p className="tiny">
+          <a href={`#/tools?ref=${encodeURIComponent(data.tool.startsWith("mcp:") && !data.tool.includes("/") ? data.tool : data.tool)}`}>See how this tool works</a>
+        </p>
+      ) : null}
+
+      {rows.length ? (
+        <>
+          <h3>Arguments</h3>
+          <p className="hint">
+            {single && !data.arguments?.[rows[0].name]
+              ? `${rows[0].name} gets the previous step's output unless you set it here. `
+              : ""}
+            Use <code>{"{{input}}"}</code> for the previous step's output, <code>{"{{request}}"}</code> for the original request, and <code>{"{{input.field}}"}</code> for one field when that
+            output is JSON.
+          </p>
+          {rows.map((row) => (
+            <Field key={row.name} label={`${row.name}${row.required ? "" : " (optional)"}`} hint={row.description}>
+              <input value={data.arguments?.[row.name] ?? ""} onChange={(event) => setArgument(row.name, event.target.value)} placeholder={single ? "{{input}}" : ""} />
+            </Field>
+          ))}
+        </>
+      ) : null}
+
+      <h3>Ask first</h3>
+      <label className="check">
+        <input type="checkbox" checked={Boolean(data.ask_first)} onChange={(event) => onChange({ ask_first: event.target.checked })} />
+        Ask a person to accept, review or reject before this runs. Use it for actions that matter.
+      </label>
+      <p className="tiny muted">Node id {node.id}</p>
+    </section>
   )
 }
 
