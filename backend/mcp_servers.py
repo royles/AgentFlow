@@ -11,8 +11,12 @@ run does not list the same server for every step.
 
 import asyncio
 import re
+import socket
 import threading
 import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
@@ -206,13 +210,59 @@ def call_tool(server_id: str, name: str, arguments: dict) -> str:
     return _run(_call(row, name, arguments), row)
 
 
+def _proxy_for(url: str) -> str:
+    """The proxy httpx would use for `url` from HTTP(S)_PROXY / NO_PROXY, without any password."""
+    parts = urlsplit(url)
+    if urllib.request.proxy_bypass(parts.hostname or ""):
+        return ""
+    proxy = urllib.request.getproxies().get(parts.scheme, "")
+    if not proxy:
+        return ""
+    found = urlsplit(proxy)
+    return f"{found.scheme}://{found.hostname}" + (f":{found.port}" if found.port else "")
+
+
+def diagnose(url: str, wait: float = 5.0) -> str:
+    """Where a connection to `url` gets stuck, seen from this app: proxy, name lookup, then TCP."""
+    parts = urlsplit(url)
+    host, port = parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
+    notes = []
+    proxy = _proxy_for(url)
+    if proxy:
+        notes.append(f"requests to {host} go through the proxy {proxy} (HTTPS_PROXY/HTTP_PROXY); if that proxy cannot reach "
+                     f"{host}, add it to NO_PROXY")
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        addresses = sorted({item[4][0] for item in pool.submit(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM).result(wait)})
+    except FutureTimeout:
+        return "; ".join(notes + [f"looking up {host} took longer than {wait:.0f}s"])
+    except OSError as exc:
+        return "; ".join(notes + [f"{host} could not be looked up ({exc})"])
+    finally:
+        pool.shutdown(wait=False)
+    notes.append(f"{host} resolves to {', '.join(addresses[:3])}")
+    started = time.monotonic()
+    try:
+        with socket.create_connection((addresses[0], port), timeout=wait):
+            notes.append(f"a TCP connection to port {port} opens in {int((time.monotonic() - started) * 1000)} ms")
+    except OSError as exc:
+        notes.append(f"no TCP connection to {addresses[0]}:{port} ({exc or 'timed out'})")
+    return "; ".join(notes)
+
+
 def test(server_id: str) -> dict:
     started = time.monotonic()
     try:
         tools = list_tools(server_id, fresh=True, read=TEST_TIMEOUT)
         return {"ok": True, "tools": tools, "latency_ms": int((time.monotonic() - started) * 1000), "detail": f"{len(tools)} tools."}
     except BadRequest as exc:
-        return {"ok": False, "tools": [], "latency_ms": int((time.monotonic() - started) * 1000), "detail": str(exc)}
+        detail = str(exc)
+        try:
+            found = diagnose(_row(server_id)["url"])
+        except Exception as problem:  # the diagnosis only adds detail; the test result stands without it
+            found = f"could not diagnose ({problem})"
+        return {"ok": False, "tools": [], "latency_ms": int((time.monotonic() - started) * 1000),
+                "detail": f"{detail} Seen from AgentFlow: {found}.", "diagnosis": found}
 
 
 def _safe_name(server_name: str, tool_name: str) -> str:

@@ -33,6 +33,15 @@ class ManifestTests(unittest.TestCase):
     def setUp(self):
         self.manifest = TestClient(app).get("/.well-known/flow-service.json").json()
 
+    def test_ui_links_are_paths_on_this_app(self):
+        ui = self.manifest["ui"]
+        links = [value for key, value in ui.items() if key != "resources"] + list(ui["resources"].values())
+        self.assertTrue(links)
+        for link in links:
+            self.assertTrue(link.startswith("/") and not link.startswith("//"), link)
+        kinds = {item["kind"] for item in self.manifest["resources"]}
+        self.assertTrue(set(ui["resources"]) <= kinds)
+
     def test_it_is_public_and_describes_this_app(self):
         reply = TestClient(app).get("/.well-known/flow-service.json")
         self.assertEqual(reply.status_code, 200)

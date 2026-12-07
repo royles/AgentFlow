@@ -31,6 +31,7 @@ _TOKENS = {"create": "POST /api/auth/tokens", "list": "GET /api/auth/tokens", "r
 
 
 def manifest() -> dict:
+    """`ui` gives paths on this app's own URL where people can see each thing, so a hub can link straight to it."""
     return {
         "spec": SPEC,
         "name": "AgentFlow",
@@ -52,6 +53,11 @@ def manifest() -> dict:
             {"kind": "flow", "label": "Flows", "list": "GET /api/flows", "key": "flows"},
         ],
         "flows": {"create": "POST /api/flows", "get": "GET /api/flows/{id}", "delete": "DELETE /api/flows/{id}", "tool_ref": "mcp:{server_id}"},
+        "ui": {
+            "home": "/", "models": "/#/models", "peers": "/#/connect", "mcp": "/#/connect", "access": "/#/access",
+            "mcp_servers": "/#/tools", "flow": "/#/flow/{id}",
+            "resources": {"flow": "/#/flow/{id}"},
+        },
         "auth": security.enabled(),
     }
 

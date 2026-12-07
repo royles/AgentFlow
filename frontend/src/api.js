@@ -71,6 +71,7 @@ const query = (params) => {
 }
 
 export const api = {
+  peers: () => request("/api/peers"),
   health: () => request("/api/health"),
   templates: () => request("/api/templates"),
   tools: () => get(paths.tools),
