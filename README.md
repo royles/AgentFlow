@@ -188,6 +188,10 @@ AgentFlow stands alone; nothing here needs another app. To let a registry such a
 - With `AGENTFLOW_HUB_URL`, `AGENTFLOW_HUB_KEY` (the hub's announce key) and `AGENTFLOW_PUBLIC_URL` set, AgentFlow announces itself to the hub at startup. Leave them blank to add it in the hub by hand.
 - The hub can share the list of other services with AgentFlow (`PUT /api/peers`, admin only). Anyone signed in can read it with `GET /api/peers`, and agents with the MCP tool `list_peers`. The list holds names, URLs, MCP URLs and capabilities, never tokens, and is empty until a hub shares it.
 
+### Stopping
+
+Press **Stop** (or `Esc`) in a chat, **Stop** on a run, or **Stop all running** on the Runs page. Stopping takes effect at once, even in the middle of a model call or a tool; a queued run never starts and a run waiting for an answer is closed. The work finished so far stays in the trace and the run ends as `cancelled`. An action a tool had already started is not undone. Over REST use `POST /api/runs/{id}/cancel`, `POST /api/conversations/{id}/cancel` or `POST /api/runs/cancel` (optionally `{"flow_id": …}`); over MCP use `cancel_run`.
+
 ## Security
 
 - Sign-in with sessions and CSRF protection for the UI; bearer tokens scoped to the API or MCP; OAuth for MCP clients; optional trusted proxy header for SSO.

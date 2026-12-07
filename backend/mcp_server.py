@@ -120,6 +120,13 @@ def get_run(run_id: str) -> dict:
     return _summary(_guard(lambda: runs.get_run(run_id)))
 
 
+@mcp.tool(annotations=ToolAnnotations(idempotent_hint=True, destructive_hint=True))
+def cancel_run(run_id: str) -> dict:
+    """Stop a run that is queued, running or waiting for approval. Work already done is kept in the trace; the run ends as "cancelled".
+    Anything a tool had already started when you stopped it is not undone."""
+    return _summary(_guard(lambda: (runs.cancel(run_id), runs.get_run(run_id))[1]))
+
+
 @mcp.tool(annotations=ToolAnnotations(idempotent_hint=True))
 def rate_run(run_id: str, rating: str, comment: str = "") -> dict:
     """Record feedback on a run: rating "up", "down", or "none" to withdraw it, with an optional comment."""

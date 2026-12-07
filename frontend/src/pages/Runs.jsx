@@ -89,6 +89,17 @@ function RunList({ flows, params }) {
           ))}
         </select>
         <span className="spacer" />
+        {reply.runs.some((run) => ["queued", "running", "waiting"].includes(run.status)) ? (
+          <button
+            type="button"
+            className="ghost danger"
+            onClick={() => {
+              if (window.confirm("Stop every run of yours that is still going?")) api.cancelRuns({ flow_id: filters.flow_id || undefined }).then(load).catch((err) => setError(err.message))
+            }}
+          >
+            <Icon name="stop" size={13} /> Stop all running
+          </button>
+        ) : null}
         <button type="button" className="ghost" onClick={load}>
           <Icon name="refresh" size={14} /> Refresh
         </button>

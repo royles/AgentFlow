@@ -102,6 +102,8 @@ export const api = {
   getRun: (id) => request(`/api/runs/${id}`),
   getRuns: (ids, signal) => request(`/api/runs/batch${query({ ids: ids.join(",") })}`, { signal }),
   cancelRun: (id) => request(`/api/runs/${id}/cancel`, { method: "POST" }),
+  cancelRuns: (body = {}) => request("/api/runs/cancel", json("POST", body)),
+  cancelConversation: (id) => request(`/api/conversations/${id}/cancel`, { method: "POST" }),
   rateRun: (id, rating, comment) => request(`/api/runs/${id}/feedback`, json("POST", { rating, comment })),
   judgeRun: (id) => request(`/api/runs/${id}/judge`, { method: "POST" }),
 

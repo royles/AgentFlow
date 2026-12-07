@@ -212,6 +212,7 @@ def connect() -> dict:
             {"name": "run_flow", "description": "Run a flow on a request and wait for its output, trace and judge verdicts."},
             {"name": "get_run", "description": "Read a run started earlier."},
             {"name": "rate_run", "description": "Thumbs up or down on a run."},
+            {"name": "cancel_run", "description": "Stop a run that is queued, running or waiting for approval."},
             {"name": "decide_approval", "description": "Answer an agent's request for approval: accept, review, always_accept or reject."},
         ],
     }
@@ -341,6 +342,12 @@ def get_run(run_id: str) -> dict:
     return _call(lambda: runs.get_run(run_id))
 
 
+@app.post("/api/runs/cancel")
+def cancel_runs(payload: dict | None = None) -> dict:
+    payload = payload or {}
+    return _call(lambda: runs.cancel_many(str(payload.get("flow_id") or ""), str(payload.get("conversation_id") or "")))
+
+
 @app.post("/api/runs/{run_id}/cancel")
 def cancel_run(run_id: str) -> dict:
     return _call(lambda: runs.cancel(run_id))
@@ -364,6 +371,11 @@ def list_conversations(flow_id: str) -> dict:
 @app.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: str) -> dict:
     return _call(lambda: runs.get_conversation(conversation_id))
+
+
+@app.post("/api/conversations/{conversation_id}/cancel")
+def cancel_conversation(conversation_id: str) -> dict:
+    return _call(lambda: runs.cancel_many(conversation_id=conversation_id))
 
 
 @app.delete("/api/conversations/{conversation_id}", status_code=204)

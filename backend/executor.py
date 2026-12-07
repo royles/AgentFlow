@@ -32,6 +32,7 @@ HISTORY_TURNS = 6
 
 _pool = ThreadPoolExecutor(max_workers=runslots.pool_size(), thread_name_prefix="run")
 _flow_depth: contextvars.ContextVar[int] = contextvars.ContextVar("flow_depth", default=0)
+CANCEL_POLL_SECONDS = 0.2
 _cancelled: set[str] = set()
 _cancel_lock = threading.Lock()
 
@@ -74,6 +75,33 @@ class RunContext:
         with _cancel_lock:
             if self.run_id in _cancelled or runslots.root_run.get() in _cancelled:
                 raise Cancelled()
+
+
+def interruptible(ctx: RunContext, call, *args, **kwargs):
+    """Run a blocking call (a model turn, a tool) so that Stop takes effect at once.
+
+    The call carries on in its own thread and its result is dropped; the run stops
+    waiting for it. Anything it has already started, such as a request it sent, is not undone.
+    """
+    ctx.check()
+    box: dict = {}
+    finished = threading.Event()
+    context = contextvars.copy_context()
+
+    def work() -> None:
+        try:
+            box["value"] = context.run(call, *args, **kwargs)
+        except BaseException as exc:
+            box["error"] = exc
+        finally:
+            finished.set()
+
+    threading.Thread(target=work, daemon=True, name="interruptible").start()
+    while not finished.wait(CANCEL_POLL_SECONDS):
+        ctx.check()
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 # --- starting runs -----------------------------------------------------------------------------
@@ -170,6 +198,10 @@ def _update_run(run_id: str, **fields) -> None:
 
 def execute(run_id: str) -> None:
     run = _load(run_id)
+    if run["status"] == "cancelled":
+        with _cancel_lock:
+            _cancelled.discard(run_id)
+        return
     cfg = model_settings.load()
     ctx = RunContext(run, cfg, _history(run))
     _update_run(run_id, status="running", started_at=db.now_ms())
@@ -452,7 +484,7 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
                 "and a short summary of what is still to do.")})
         elif turn == limit:
             messages.append({"role": "user", "content": "You have used all your tool calls. Give your final output now."})
-        reply = models.chat(ctx.cfg, system, messages, [tool.spec() for tool in offer], model=data["model"], options=options)
+        reply = interruptible(ctx, models.chat, ctx.cfg, system, messages, [tool.spec() for tool in offer], model=data["model"], options=options)
         tokens[0] += int(reply["usage"].get("input") or 0)
         tokens[1] += int(reply["usage"].get("output") or 0)
         ctx.add_tokens(reply["usage"])
@@ -500,8 +532,10 @@ def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: d
             request = str(arguments.get("request") or "").strip() or "Help with the original request."
             outcome = run_agent(ctx, helper, [], kind="collaborator", parent_id=step_id, task=f"{node['data']['name']} asks you:\n{request}", depth=depth + 1)
             result = outcome["output"]
-        else:
+        elif tool.source in ("flow", "route"):
             result = str(tool.run(arguments, ctx))
+        else:
+            result = str(interruptible(ctx, tool.run, arguments, ctx))
         record["error"] = result.startswith("Error:")
     except Cancelled:
         raise

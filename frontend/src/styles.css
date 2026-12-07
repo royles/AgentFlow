@@ -885,3 +885,7 @@ button.fold { display: flex; align-items: center; gap: 0.35rem; padding-left: 0;
 .peer-status.up { background: var(--ok-soft); color: var(--ok); }
 .peer-status.down { background: var(--danger-soft); color: var(--danger); }
 .peer-status.degraded { background: var(--warn-soft); color: var(--warn); }
+
+.send.stop { background: var(--text); color: var(--surface); }
+.stopped-note { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0; font-size: 0.82rem; color: var(--muted); }
+button.danger { color: var(--danger); }

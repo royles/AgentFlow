@@ -22,8 +22,10 @@ export default function Chat({ id, summary, canEdit, params }) {
   const [text, setText] = useState("")
   const [selected, setSelected] = useState("")
   const [sending, setSending] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const thread = useRef(null)
   const input = useRef(null)
+  const live = turns.filter((run) => !run.sending && busy(run))
 
   useEffect(() => {
     localStorage.setItem("agentflow:last-flow", id)
@@ -109,6 +111,34 @@ export default function Chat({ id, summary, canEdit, params }) {
       input.current?.focus()
     }
   }
+
+  async function stop() {
+    if (!live.length || stopping) return
+    setStopping(true)
+    try {
+      await Promise.all(live.map((run) => api.cancelRun(run.id)))
+      const reply = await api.getRuns(live.map((run) => run.id))
+      const byId = Object.fromEntries(reply.runs.map((run) => [run.id, run]))
+      setTurns((current) => current.map((item) => byId[item.id] || item))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setStopping(false)
+      input.current?.focus()
+    }
+  }
+
+  const stopRef = useRef(stop)
+  stopRef.current = stop
+  const anyLive = live.length > 0
+  useEffect(() => {
+    if (!anyLive) return
+    const onKey = (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], [role=dialog]")) stopRef.current()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [anyLive])
 
   function newChat() {
     setTurns([])
@@ -208,12 +238,18 @@ export default function Chat({ id, summary, canEdit, params }) {
               }}
               autoFocus
             />
-            <button type="submit" className="send" disabled={!text.trim() || sending} aria-label="Send">
-              <Icon name="send" />
-            </button>
+            {anyLive && !text.trim() ? (
+              <button type="button" className="send stop" onClick={stop} disabled={stopping} aria-label="Stop" title="Stop (Esc)">
+                <Icon name="stop" size={14} />
+              </button>
+            ) : (
+              <button type="submit" className="send" disabled={!text.trim() || sending} aria-label="Send">
+                <Icon name="send" />
+              </button>
+            )}
           </form>
           <p className="keys">
-            <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line · every agent is judged against your request
+            <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line{anyLive ? <> · <kbd>Esc</kbd> to stop</> : " · every agent is judged against your request"}
           </p>
         </div>
       </section>
@@ -247,6 +283,7 @@ function Welcome({ flow }) {
 }
 
 function Turn({ run, active, onTrace, onUpdate }) {
+  const [stopping, setStopping] = useState(false)
   const running = busy(run)
   const waiting = run.status === "waiting"
   const working = (run.steps || []).filter((step) => step.status === "running").map((step) => step.name)
@@ -265,8 +302,21 @@ function Turn({ run, active, onTrace, onUpdate }) {
               {run.sending ? "Sending…" : waiting ? "Waiting for your answer…" : working.length ? `${working.join(", ")} working…` : run.status === "queued" ? "Queued…" : "Starting…"}
             </span>
             {run.sending ? null : (
-              <button type="button" className="ghost small" onClick={() => api.cancelRun(run.id).catch(() => {})}>
-                <Icon name="stop" size={12} /> Stop
+              <button
+                type="button"
+                className="ghost small"
+                disabled={stopping}
+                onClick={() => {
+                  setStopping(true)
+                  api
+                    .cancelRun(run.id)
+                    .then(() => api.getRun(run.id))
+                    .then(onUpdate)
+                    .catch(() => {})
+                    .finally(() => setStopping(false))
+                }}
+              >
+                <Icon name="stop" size={12} /> {stopping ? "Stopping…" : "Stop"}
               </button>
             )}
           </div>
@@ -278,7 +328,15 @@ function Turn({ run, active, onTrace, onUpdate }) {
             <Text text={run.output} />
           </div>
         ) : null}
-        {run.status === "failed" || run.status === "cancelled" ? <p className="banner">{run.error || run.status}</p> : null}
+        {run.status === "cancelled" ? (
+          <p className="stopped-note">
+            <Icon name="stop" size={11} /> Stopped
+            {(run.steps || []).filter((step) => step.status === "done").length
+              ? `. ${(run.steps || []).filter((step) => step.status === "done").length} step(s) finished first; see the trace.`
+              : "."}
+          </p>
+        ) : null}
+        {run.status === "failed" ? <p className="banner">{run.error || run.status}</p> : null}
         <div className="turn-meta" hidden={run.sending}>
           <Verdict judgement={run.judgement} compact />
           <button type="button" className={`ghost small${active ? " on" : ""}`} onClick={onTrace}>

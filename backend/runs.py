@@ -142,12 +142,43 @@ def _judging(run: dict) -> bool:
     return bool(pending) or (isinstance(run["judgement"], dict) and bool(run["judgement"].get("pending")))
 
 
-def cancel(run_id: str) -> dict:
+BUSY = ("queued", "running", "waiting")
+
+
+def cancel(run_id: str, patience: float = 3.0) -> dict:
+    """Stop a run. It stops at once if it is queued or waiting for an answer, and within a moment if a model or tool call is in flight."""
     run = get_run(run_id)
-    if run["status"] in ("queued", "running", "waiting"):
-        executor.cancel(run_id)
-        approvals.wake()
-    return {"id": run_id, "status": run["status"]}
+    if run["status"] not in BUSY:
+        return {"id": run_id, "status": run["status"]}
+    executor.cancel(run_id)
+    with db.connection() as conn:
+        conn.execute(
+            "UPDATE runs SET status = 'cancelled', error = 'Stopped.', finished_at = ? WHERE id = ? AND status = 'queued'", (db.now_ms(), run_id)
+        )
+    approvals.wake()
+    deadline = time.monotonic() + patience
+    while time.monotonic() < deadline and _status(run_id) in BUSY:
+        time.sleep(0.05)
+    return {"id": run_id, "status": _status(run_id)}
+
+
+def cancel_many(flow_ref: str = "", conversation_id: str = "") -> dict:
+    """Stop every unfinished run of the caller's, optionally just for one flow or one chat."""
+    clauses, params = ["status IN ('queued', 'running', 'waiting')"], []
+    if flow_ref:
+        clauses.append("flow_id = ?")
+        params.append(flows.get_flow(flow_ref)["id"])
+    if conversation_id:
+        get_conversation(conversation_id)
+        clauses.append("conversation_id = ?")
+        params.append(conversation_id)
+    with db.connection() as conn:
+        ids = [row["id"] for row in conn.execute(f"SELECT id FROM runs WHERE {' AND '.join(clauses)} AND username = ?", (*params, security.current_user())).fetchall()]
+    stopped = [cancel(run_id, patience=0)["id"] for run_id in ids]
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and any(_status(run_id) in BUSY for run_id in stopped):
+        time.sleep(0.05)
+    return {"stopped": stopped, "still_stopping": [run_id for run_id in stopped if _status(run_id) in BUSY]}
 
 
 def rate(run_id: str, rating: str, comment: str = "") -> dict:
@@ -215,6 +246,7 @@ def get_conversation(conversation_id: str) -> dict:
 
 def delete_conversation(conversation_id: str) -> None:
     get_conversation(conversation_id)
+    cancel_many(conversation_id=conversation_id)
     with db.connection() as conn:
         conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
         conn.execute("UPDATE runs SET conversation_id = '' WHERE conversation_id = ?", (conversation_id,))

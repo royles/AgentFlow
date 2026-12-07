@@ -13,6 +13,7 @@ It behaves just enough like a tool-calling model to drive every part of a flow:
 Run it alone for a local demo: `python3 -m tests.fake_openai 8100`.
 """
 
+import asyncio
 import json
 import re
 import sys
@@ -81,6 +82,8 @@ async def chat(request: Request):
     tool_results = [m for m in messages if m["role"] == "tool"]
     request_match = re.search(r"<original_request>\n(.*?)\n</original_request>", first_user, re.DOTALL)
     original = request_match.group(1) if request_match else first_user
+    if "[slow]" in original:
+        await asyncio.sleep(6)
     revisions = [m for m in tool_results if "asked for changes" in _text(m.get("content"))]
     if revisions and "notes_write" in tools and len(revisions) == len(tool_results):
         return _reply(body, None, [("notes_write", {"key": "finding", "value": f"revised {len(revisions)}: {original[:80]}"})])
