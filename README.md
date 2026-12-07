@@ -191,7 +191,7 @@ MCP (`$URL/mcp`, Streamable HTTP, bearer token or OAuth): `list_flows`, `describ
 
 ## Working with other Flow services
 
-AgentFlow stands alone; nothing here needs another app. To let a registry such as [WeaveFlow](https://github.com/royles/WeaveFlow) find it and connect it to DocFlow, ChartFlow and AgentFlow:
+AgentFlow stands alone; nothing here needs another app. To let a registry such as [WeaveFlow](https://github.com/royles/weaveflow) find it and connect it to DocFlow, ChartFlow and AgentFlow:
 
 - `GET /.well-known/flow-service.json` (public, no secrets) describes what AgentFlow offers over MCP, what it needs and the routes that configure it.
 - With `AGENTFLOW_HUB_URL`, `AGENTFLOW_HUB_KEY` (the hub's announce key) and `AGENTFLOW_PUBLIC_URL` set, AgentFlow announces itself to the hub at startup. Leave them blank to add it in the hub by hand.
@@ -206,6 +206,25 @@ Press **Stop** (or `Esc`) in a chat, **Stop** on a run, or **Stop all running** 
 - Sign-in with sessions and CSRF protection for the UI; bearer tokens scoped to the API or MCP; OAuth for MCP clients; optional trusted proxy header for SSO.
 - Roles: `admin`, `ux`, `api`, `mcp`. Flows, schedules and MCP servers are private to their owner or public; admins see everything.
 - `http_fetch` cannot reach private or loopback addresses unless `AGENTFLOW_ALLOW_PRIVATE_URLS` is on. MCP servers are registered by admins, so any address they give is used, including services in the same Cloudera AI workspace. MCP header values are stored server side and never returned or exported.
+
+## Built with
+
+AgentFlow is built on these open-source projects. Each keeps its own licence.
+
+| Project | Used for | Licence |
+| --- | --- | --- |
+| [FastAPI](https://github.com/fastapi/fastapi) | REST API and serving the UI | MIT |
+| [Uvicorn](https://github.com/encode/uvicorn) | ASGI server | BSD-3-Clause |
+| [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) | The `/mcp` endpoint (Streamable HTTP) | MIT |
+| [boto3](https://github.com/boto/boto3) | AWS Bedrock models | Apache-2.0 |
+| [OpenAI Python SDK](https://github.com/openai/openai-python) | OpenAI client API servers | Apache-2.0 |
+| [HTTPX](https://github.com/encode/httpx) | Model, MCP and web page calls | BSD-3-Clause |
+| [slack_sdk](https://github.com/slackapi/python-slack-sdk) | Slack approval notifications (Socket Mode) | MIT |
+| [@xyflow/react](https://github.com/xyflow/xyflow) | The flow designer canvas | MIT |
+| [React](https://github.com/facebook/react) | User interface | MIT |
+| [Vite](https://github.com/vitejs/vite) | UI build | MIT |
+
+The flow engine, routing, judge and approvals are AgentFlow's own code. It is designed to run as a [Cloudera AI](https://docs.cloudera.com/machine-learning/cloud/index.html) application.
 
 ## Tests
 
