@@ -180,6 +180,14 @@ Without `wait`, poll `GET /api/runs/{id}`. Pass `conversation_id` to continue a 
 
 MCP (`$URL/mcp`, Streamable HTTP, bearer token or OAuth): `list_flows`, `describe_flow`, `run_flow`, `get_run`, `rate_run`, `decide_approval`.
 
+## Working with other Flow services
+
+AgentFlow stands alone; nothing here needs another app. To let a registry such as [IntelligentFlow](https://github.com/royles/IntelligentFlow) find it and connect it to DocFlow, ChartFlow and AgentFlow:
+
+- `GET /.well-known/flow-service.json` (public, no secrets) describes what AgentFlow offers over MCP, what it needs and the routes that configure it.
+- With `AGENTFLOW_HUB_URL`, `AGENTFLOW_HUB_KEY` (the hub's announce key) and `AGENTFLOW_PUBLIC_URL` set, AgentFlow announces itself to the hub at startup. Leave them blank to add it in the hub by hand.
+- The hub can share the list of other services with AgentFlow (`PUT /api/peers`, admin only). Anyone signed in can read it with `GET /api/peers`, and agents with the MCP tool `list_peers`. The list holds names, URLs, MCP URLs and capabilities, never tokens, and is empty until a hub shares it.
+
 ## Security
 
 - Sign-in with sessions and CSRF protection for the UI; bearer tokens scoped to the API or MCP; OAuth for MCP clients; optional trusted proxy header for SSO.
