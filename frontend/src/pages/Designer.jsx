@@ -15,6 +15,7 @@ import {
   useReactFlow,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
+import { CHANNELS } from "../channels"
 import { api } from "../api"
 import { Field, Icon, Sharing, ago, pct } from "../components"
 
@@ -80,13 +81,20 @@ function CheckNode({ data, selected }) {
 }
 
 function InputNode({ data, selected }) {
+  const channels = data.channels || CHANNELS.map((item) => item.id)
   return (
     <div className={`fnode io${selected ? " selected" : ""}`}>
       <div className="fnode-head">
         <Icon name="send" size={14} />
         <strong>{data.label || "Request"}</strong>
       </div>
-      <p className="fnode-role">Chat, API, MCP or schedule</p>
+      <div className="fnode-tags">
+        {CHANNELS.map((item) => (
+          <span key={item.id} className={`tag${channels.includes(item.id) ? "" : " off"}`} title={channels.includes(item.id) ? `Takes requests from ${item.label}` : `Refuses requests from ${item.label}`}>
+            {item.label}
+          </span>
+        ))}
+      </div>
       <Handle id="out" type="source" position={Position.Right} />
     </div>
   )
@@ -727,14 +735,43 @@ function DesignerInner({ id, admin, onChange }) {
                 </button>
               </section>
             ) : null}
-            {selectedNode && selectedNode.type !== "agent" && selectedNode.type !== "approval" ? (
+            {selectedNode?.type === "start" ? (
               <section>
-                <h2>{selectedNode.type === "start" ? "Input" : "Output"}</h2>
-                <p className="hint">
-                  {selectedNode.type === "start"
-                    ? "Where a request enters: a chat message, an API or MCP call, or a schedule. Connect it to the first agents."
-                    : "What the caller gets back. With several agents connected, their outputs are joined in order."}
-                </p>
+                <h2>Request</h2>
+                <p className="hint">Where a request enters. Tick the ways that may send it; requests from any other way are refused.</p>
+                <fieldset className="channel-picks">
+                  <legend>Requests can come from</legend>
+                  {CHANNELS.map((item) => {
+                    const chosen = selectedNode.data.channels || CHANNELS.map((other) => other.id)
+                    const last = chosen.length === 1 && chosen.includes(item.id)
+                    return (
+                      <label key={item.id} className="check" title={last ? "At least one way must stay on" : item.hint}>
+                        <input
+                          type="checkbox"
+                          checked={chosen.includes(item.id)}
+                          disabled={last}
+                          onChange={() => {
+                            const next = chosen.includes(item.id) ? chosen.filter((id) => id !== item.id) : [...chosen, item.id]
+                            patchNode(selectedNode.id, { channels: CHANNELS.map((other) => other.id).filter((id) => next.includes(id)) })
+                          }}
+                        />
+                        <span>
+                          {item.label}
+                          <small>{item.hint}</small>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </fieldset>
+                <Field label="Label">
+                  <input value={selectedNode.data.label || ""} onChange={(event) => patchNode(selectedNode.id, { label: event.target.value })} maxLength={60} />
+                </Field>
+              </section>
+            ) : null}
+            {selectedNode?.type === "finish" ? (
+              <section>
+                <h2>Output</h2>
+                <p className="hint">What the caller gets back. With several agents connected, their outputs are joined in order.</p>
                 <Field label="Label">
                   <input value={selectedNode.data.label || ""} onChange={(event) => patchNode(selectedNode.id, { label: event.target.value })} maxLength={60} />
                 </Field>

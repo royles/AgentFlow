@@ -170,6 +170,10 @@ An admin sets delivery on the same page (or with `AGENTFLOW_*` variables; see `.
 - **Slack**: create an app with Socket Mode on; bot scopes `chat:write`, `im:write`, `im:history`; subscribe to the `message.im` event; turn on Interactivity. Enter the bot token (`xoxb-`) and an app-level token (`xapp-`, scope `connections:write`). Each person adds their Slack member ID (profile, three dots, Copy member ID).
 - **SMS/WhatsApp**: a Twilio account and number (and a WhatsApp sender). Replies are read by polling; set `AGENTFLOW_PUBLIC_URL` to also accept Twilio's signed webhook at `/api/notify/twilio`. WhatsApp free-form messages only reach people who wrote to the number in the last 24 hours. `STOP` turns the channel off.
 
+## Who can send a request
+
+Each flow's **Request** (input) node has three ticks: **UX** (the web app chat, and schedules set up in it), **API** (REST with an API token) and **MCP** (MCP clients). Only the ticked ways can start a run; anything else is refused with a plain message and no conversation or run is created. The flow's MCP entry is hidden from `list_flows` when MCP is off, and `describe_flow` says where requests may come from. A flow must keep at least one way on. Flows that call other flows are not requests and are not affected. Changing the ticks is a version change ("Requests now accepted from MCP.").
+
 ## Calling flows
 
 The **API & MCP** page makes tokens and shows ready-to-paste snippets.

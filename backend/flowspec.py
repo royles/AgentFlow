@@ -30,6 +30,13 @@ MAX_NODES = 40
 NODE_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 TOOL_REF = re.compile(r"^(mcp:[A-Za-z0-9_]{1,40}(/[^\s]{1,128})?|flow:[A-Za-z0-9_]{1,40})$")
 NODE_TYPES = ("input", "agent", "approval", "output")
+# How a request reaches a flow: the web app chat, the REST API, MCP, or a schedule.
+CHANNELS = ("ux", "api", "mcp", "schedule")
+CHANNEL_NAMES = {"ux": "UX", "api": "API", "mcp": "MCP", "schedule": "schedules"}
+
+
+def join_names(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 AGENT_DEFAULTS = {
     "name": "Agent",
@@ -103,6 +110,25 @@ def _agent(data: dict, node_id: str) -> dict:
     return clean
 
 
+def _channels(raw) -> list[str]:
+    if raw is None:
+        return list(CHANNELS)
+    if not isinstance(raw, list) or any(item not in CHANNELS for item in raw):
+        raise BadRequest(f"Requests can come from {join_names([CHANNEL_NAMES[c] for c in CHANNELS])} only.")
+    chosen = [channel for channel in CHANNELS if channel in raw]
+    if not chosen:
+        raise BadRequest("Turn on at least one way to send requests to this flow: UX, API or MCP.")
+    return chosen
+
+
+def accepted_channels(spec: dict) -> list[str]:
+    """The ways a request may reach this flow. Flows saved before this setting accept all three."""
+    for node in (spec or {}).get("nodes", []):
+        if node.get("type") == "input" and isinstance(node.get("data"), dict) and node["data"].get("channels") is not None:
+            return [channel for channel in CHANNELS if channel in node["data"]["channels"]]
+    return list(CHANNELS)
+
+
 def _check(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     return {"name": _text(raw.get("name"), 60) or CHECK_DEFAULTS["name"], "prompt": _text(raw.get("prompt"), 500)}
@@ -149,6 +175,8 @@ def normalise(spec) -> dict:
         else:
             data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
             node["data"] = {"label": _text(data.get("label"), 60) or ("Request" if kind == "input" else "Answer")}
+            if kind == "input":
+                node["data"]["channels"] = _channels(data.get("channels"))
         nodes.append(node)
     by_id = {node["id"]: node for node in nodes}
     inputs = [node for node in nodes if node["type"] == "input"]

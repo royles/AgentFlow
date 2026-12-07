@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { api, paths, peek } from "../api"
 import { ApprovalList } from "../approvals"
+import { acceptedChannels, joinNames, CHANNEL_LABEL } from "../channels"
 import { Icon, Status, Text, Verdict, ago, duration } from "../components"
 import Trace from "./Trace"
 
@@ -85,10 +86,13 @@ export default function Chat({ id, summary, canEdit, params }) {
     thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "smooth" })
   }, [turns.length])
 
+  const accepted = acceptedChannels(flow?.spec)
+  const acceptsUx = accepted.includes("ux")
+
   async function send(event) {
     event?.preventDefault()
     const message = text.trim()
-    if (!message || sending) return
+    if (!message || sending || !acceptsUx) return
     setSending(true)
     setError("")
     const placeholder = { id: `sending-${Date.now()}`, input: message, status: "queued", steps: [], sending: true }
@@ -226,12 +230,18 @@ export default function Chat({ id, summary, canEdit, params }) {
         </div>
         <div className="composer-wrap">
           {error ? <p className="banner composer-error">{error}</p> : null}
+          {flow && !acceptsUx ? (
+            <p className="banner composer-error">
+              This flow does not take requests from chat. Its requests can come from {joinNames(accepted.map((id) => CHANNEL_LABEL[id]))}.
+            </p>
+          ) : null}
           <form className="composer" onSubmit={send}>
             <textarea
               ref={input}
               rows={1}
               value={text}
-              placeholder={`Ask ${shown.name}…`}
+              placeholder={acceptsUx ? `Ask ${shown.name}…` : "Chat is off for this flow"}
+              disabled={!acceptsUx}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) send(event)
@@ -243,7 +253,7 @@ export default function Chat({ id, summary, canEdit, params }) {
                 <Icon name="stop" size={14} />
               </button>
             ) : (
-              <button type="submit" className="send" disabled={!text.trim() || sending} aria-label="Send">
+              <button type="submit" className="send" disabled={!text.trim() || sending || !acceptsUx} aria-label="Send">
                 <Icon name="send" />
               </button>
             )}

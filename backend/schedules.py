@@ -76,6 +76,7 @@ def _row(schedule_id: str):
 def _clean(payload: dict, existing: dict | None) -> dict:
     merged = {**(existing or {}), **{k: v for k, v in payload.items() if v is not None}}
     flow = flows.get_flow(str(merged.get("flow_id") or ""))
+    executor.check_channel(flow, "schedule")
     expression = cron.Cron(str(merged.get("cron") or "")).expression
     tz = str(merged.get("timezone") or "UTC").strip() or "UTC"
     cron.zone(tz)

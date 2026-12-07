@@ -5,10 +5,11 @@ The endpoint is Streamable HTTP at /mcp on the same port as the UI.
 """
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
-from backend import approvals, flow_service, flows, runs
+from backend import approvals, flow_service, flowspec, flows, runs
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import mcp_allowed_hosts
 
@@ -53,7 +54,7 @@ def _guard(func):
     try:
         return func()
     except (BadRequest, Forbidden, NotFound) as exc:
-        raise ValueError(str(exc)) from exc
+        raise ToolError(str(exc)) from exc
 
 
 def _ask(item: dict) -> dict:
@@ -82,7 +83,8 @@ def _summary(run: dict) -> dict:
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 def list_flows() -> dict:
     """List the agent flows you can run: your own and shared ones, with their goal and agents."""
-    return {"flows": [{k: item[k] for k in ("id", "name", "description", "goal", "agents", "visibility", "owner")} for item in flows.list_flows()]}
+    listed = [item for item in flows.list_flows() if "mcp" in flowspec.accepted_channels(flows.get_flow(item["id"])["spec"])]
+    return {"flows": [{k: item[k] for k in ("id", "name", "description", "goal", "agents", "visibility", "owner")} for item in listed]}
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
@@ -95,6 +97,7 @@ def describe_flow(flow: str) -> dict:
         "agents": [{"id": n["id"], "name": n["data"]["name"], "role": n["data"]["role"], "tools": n["data"]["tools"],
                     "router": n["data"]["router"], "collaborators": n["data"]["collaborators"]} for n in spec["nodes"] if n["type"] == "agent"],
         "edges": [{"from": e["source"], "to": e["target"], "label": e["label"]} for e in spec["edges"]],
+        "accepts_requests_from": [flowspec.CHANNEL_NAMES[c] for c in flowspec.accepted_channels(spec)],
     }
 
 

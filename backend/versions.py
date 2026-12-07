@@ -27,6 +27,8 @@ def functional(spec: dict) -> dict:
     for node in clean.get("nodes", []):
         node.pop("position", None)
         data = node.get("data")
+        if node.get("type") == "input" and isinstance(data, dict) and data.get("channels") == list(flowspec.CHANNELS):
+            data.pop("channels", None)
         # Specs saved before approvals existed have neither field; leaving the defaults out keeps them equal.
         if node.get("type") == "agent" and isinstance(data, dict) and not (data.get("approval") or {}).get("tools"):
             data.pop("approval", None)
@@ -99,8 +101,11 @@ def diff(old_spec: dict | None, old_goal: str, new_spec: dict, new_goal: str) ->
         changes.append(f"Approvals: up to {policy_b['max_requests']} requests per run, waiting {policy_b['timeout_minutes']} minutes.")
     for node_id, new in new_nodes.items():
         old = old_nodes.get(node_id)
-        if old is not None and new["type"] != "agent" and old["data"] != new["data"]:
+        if old is not None and new["type"] != "agent" and old["data"].get("label") != new["data"].get("label"):
             changes.append(f"Renamed {old['type']} to {name(new)}.")
+    old_channels, new_channels = flowspec.accepted_channels(old_spec), flowspec.accepted_channels(new_spec)
+    if old_channels != new_channels:
+        changes.append(f"Requests now accepted from {flowspec.join_names([flowspec.CHANNEL_NAMES[c] for c in new_channels])}.")
     edge_key = lambda edge: (edge["source"], edge["target"])
     old_edges = {edge_key(e): e for e in old_spec.get("edges", [])}
     new_edges = {edge_key(e): e for e in new_spec.get("edges", [])}

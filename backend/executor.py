@@ -106,12 +106,37 @@ def interruptible(ctx: RunContext, call, *args, **kwargs):
 
 # --- starting runs -----------------------------------------------------------------------------
 
+REQUEST_CHANNEL = {"ui": "ux", "test": "ux", "api": "api", "mcp": "mcp"}
+
+
+def request_channel(source: str) -> str:
+    """Which way a request came in. Taken from how the caller signed in, never from what the request says about itself."""
+    if source == "schedule":
+        return "schedule"
+    principal = security.current()
+    if principal is not None and principal.surface in flowspec.CHANNELS:
+        return principal.surface
+    return REQUEST_CHANNEL.get(source, "api")
+
+
+def check_channel(flow: dict, source: str) -> None:
+    """Refuse a request that comes in a way the flow's input does not accept. Flows calling flows are not requests."""
+    if source == "flow":
+        return
+    channel = request_channel(source)
+    accepted = flowspec.accepted_channels(flow["spec"])
+    if channel not in accepted:
+        allowed = flowspec.join_names([flowspec.CHANNEL_NAMES[item] for item in accepted])
+        raise BadRequest(f"This flow does not take requests from {flowspec.CHANNEL_NAMES[channel]}. Its request can come from {allowed} only.")
+
+
 def create_run(flow: dict, text: str, source: str, conversation_id: str = "", schedule_id: str = "") -> dict:
     text = str(text or "").strip()
     if not text:
         raise BadRequest("Send some input for the flow.")
     if len(text) > 50_000:
         raise BadRequest("The input is longer than 50,000 characters.")
+    check_channel(flow, source)
     cfg = model_settings.load()
     if not models.configured(cfg):
         raise BadRequest("No agent model is configured. An admin can set one on the Models page.")

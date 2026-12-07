@@ -109,6 +109,7 @@ def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: st
 def start(flow_ref: str, payload: dict, source: str) -> dict:
     """Start a run. With wait, block until it finishes (up to `timeout` seconds) and return it."""
     flow = flows.get_flow(flow_ref)
+    executor.check_channel(flow, source)
     text = str(payload.get("input") or "")
     conversation_id = str(payload.get("conversation_id") or "")
     if source == "ui" or conversation_id or payload.get("chat"):
