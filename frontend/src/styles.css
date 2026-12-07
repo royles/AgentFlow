@@ -909,6 +909,7 @@ button.danger { color: var(--danger); }
 
 /* Tool catalog */
 .section-head.sub-head, .tool-detail .sub-head { align-items: flex-start; }
+.section-head.sub-head > button { flex: none; white-space: nowrap; }
 .catalog { display: grid; grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
 .catalog-list { display: grid; gap: 0.75rem; align-content: start; }
 .catalog-tools { display: grid; gap: 0.5rem; }
@@ -917,6 +918,7 @@ button.danger { color: var(--danger); }
 .tool-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; max-height: 70vh; overflow-y: auto; }
 .tool-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.25rem;
   width: 100%;
   text-align: left;
@@ -950,6 +952,7 @@ button.danger { color: var(--danger); }
 .kind-picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.5rem; margin: 0.75rem 0 1rem; }
 .kind-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.2rem;
   align-content: start;
   text-align: left;
