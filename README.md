@@ -192,7 +192,7 @@ AgentFlow stands alone; nothing here needs another app. To let a registry such a
 
 - Sign-in with sessions and CSRF protection for the UI; bearer tokens scoped to the API or MCP; OAuth for MCP clients; optional trusted proxy header for SSO.
 - Roles: `admin`, `ux`, `api`, `mcp`. Flows, schedules and MCP servers are private to their owner or public; admins see everything.
-- `http_fetch` and MCP servers cannot reach private or loopback addresses unless `AGENTFLOW_ALLOW_PRIVATE_URLS` is on. MCP header values are stored server side and never returned or exported.
+- `http_fetch` cannot reach private or loopback addresses unless `AGENTFLOW_ALLOW_PRIVATE_URLS` is on. MCP servers are registered by admins, so any address they give is used, including services in the same Cloudera AI workspace. MCP header values are stored server side and never returned or exported.
 
 ## Tests
 

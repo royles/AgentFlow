@@ -44,7 +44,7 @@ def max_agent_steps() -> int:
 
 
 def allow_private_urls() -> bool:
-    """Whether the http_fetch tool and MCP servers may reach loopback and private networks."""
+    """Whether the http_fetch tool may reach loopback and private networks. MCP servers are registered by admins and are not restricted."""
     return env_flag("ALLOW_PRIVATE_URLS", False)
 
 
