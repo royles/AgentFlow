@@ -164,7 +164,19 @@ def _rewrite(spec: dict, servers: dict, flows_map: dict, dropped: list[str]) -> 
                     continue
                 ref = f"flow:{target}"
             tools.append(ref)
-        node["data"] = {**node["data"], "tools": tools}
+        asked = []
+        for ref in (node["data"].get("approval") or {}).get("tools") or []:
+            ref = str(ref)
+            if ref.startswith("mcp:"):
+                server_id, _, tool = ref[4:].partition("/")
+                target = servers.get(server_id)
+                ref = f"mcp:{target}" + (f"/{tool}" if tool else "") if target else ""
+            elif ref.startswith("flow:"):
+                target = flows_map.get(ref[5:])
+                ref = f"flow:{target}" if target else ""
+            if ref:
+                asked.append(ref)
+        node["data"] = {**node["data"], "tools": tools, "approval": {"tools": asked}}
     return spec
 
 

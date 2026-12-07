@@ -42,7 +42,12 @@ AGENT_DEFAULTS = {
     "max_steps": 6,
     "router": False,
     "gate": {"enabled": False, "threshold": 0.7, "max_retries": 1},
+    "approval": {"tools": []},
 }
+
+# Asking a person is rare by design: nothing asks unless a tool is ticked, and a run asks at most this often.
+APPROVAL_DEFAULTS = {"max_requests": 3, "timeout_minutes": 15}
+APPROVAL_REF = re.compile(r"^agent:[A-Za-z0-9_-]{1,40}$")
 
 
 def _text(value, limit: int) -> str:
@@ -82,7 +87,26 @@ def _agent(data: dict, node_id: str) -> dict:
         "threshold": round(_number(gate.get("threshold", 0.7), 0.7, 0, 1), 2),
         "max_retries": int(_number(gate.get("max_retries", 1), 1, 0, 3)),
     }
+    approval = data.get("approval") if isinstance(data.get("approval"), dict) else {}
+    asked: list[str] = []
+    for ref in approval.get("tools") or []:
+        ref = str(ref).strip()
+        if not ref or ref in asked:
+            continue
+        if ref not in BUILTINS and not TOOL_REF.match(ref) and not APPROVAL_REF.match(ref):
+            raise BadRequest(f"{clean['name']}: cannot ask first about unknown tool {ref!r}.")
+        asked.append(ref)
+    clean["approval"] = {"tools": asked[:30]}
     return clean
+
+
+def policy(raw) -> dict:
+    """How often a run may ask a person, and how long it waits for an answer."""
+    raw = raw if isinstance(raw, dict) else {}
+    return {
+        "max_requests": int(_number(raw.get("max_requests", APPROVAL_DEFAULTS["max_requests"]), APPROVAL_DEFAULTS["max_requests"], 1, 20)),
+        "timeout_minutes": int(_number(raw.get("timeout_minutes", APPROVAL_DEFAULTS["timeout_minutes"]), APPROVAL_DEFAULTS["timeout_minutes"], 1, 1440)),
+    }
 
 
 def normalise(spec) -> dict:
@@ -173,7 +197,7 @@ def normalise(spec) -> dict:
 
     if not _reaches(inputs[0]["id"], outputs[0]["id"], edges):
         raise BadRequest("The input does not lead to the output. Connect the agents in between.")
-    return {"goal": _text(spec.get("goal"), 4000), "nodes": nodes, "edges": edges}
+    return {"goal": _text(spec.get("goal"), 4000), "nodes": nodes, "edges": edges, "approval_policy": policy(spec.get("approval_policy"))}
 
 
 def _check_acyclic(nodes: list[dict], edges: list[dict]) -> None:
@@ -263,3 +287,7 @@ def agent_nodes(spec: dict) -> list[dict]:
 
 def tool_refs(spec: dict) -> set[str]:
     return {ref for node in agent_nodes(spec) for ref in node["data"]["tools"]}
+
+
+def asks_first(spec: dict) -> bool:
+    return any(node["data"].get("approval", {}).get("tools") for node in agent_nodes(spec))

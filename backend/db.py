@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS runs (
     tokens_out INTEGER NOT NULL DEFAULT 0,
     judgement TEXT NOT NULL DEFAULT '',
     rating TEXT NOT NULL DEFAULT '',
-    rating_comment TEXT NOT NULL DEFAULT ''
+    rating_comment TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS runs_flow ON runs(flow_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_conversation ON runs(conversation_id, created_at);
@@ -113,6 +114,89 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     owner TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS approvals (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    root_run_id TEXT NOT NULL,
+    step_id TEXT NOT NULL DEFAULT '',
+    flow_id TEXT NOT NULL DEFAULT '',
+    flow_name TEXT NOT NULL DEFAULT '',
+    node_id TEXT NOT NULL DEFAULT '',
+    agent TEXT NOT NULL DEFAULT '',
+    tool_ref TEXT NOT NULL,
+    tool_name TEXT NOT NULL DEFAULT '',
+    arguments TEXT NOT NULL DEFAULT '{}',
+    summary TEXT NOT NULL DEFAULT '',
+    agent_note TEXT NOT NULL DEFAULT '',
+    impact TEXT NOT NULL DEFAULT 'write',
+    grant_scopes TEXT NOT NULL DEFAULT '[]',
+    username TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    decision TEXT NOT NULL DEFAULT '',
+    decided_by TEXT NOT NULL DEFAULT '',
+    decided_via TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    edits TEXT NOT NULL DEFAULT '',
+    grant_id TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS approvals_user ON approvals(username, status);
+CREATE INDEX IF NOT EXISTS approvals_root ON approvals(root_run_id);
+CREATE INDEX IF NOT EXISTS approvals_group ON approvals(group_id);
+CREATE TABLE IF NOT EXISTS approval_grants (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    flow_id TEXT NOT NULL DEFAULT '',
+    flow_name TEXT NOT NULL DEFAULT '',
+    tool_ref TEXT NOT NULL,
+    tool_name TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL,
+    arguments TEXT NOT NULL DEFAULT '{}',
+    context TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    created_from TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    uses INTEGER NOT NULL DEFAULT 0,
+    last_used_at INTEGER,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS grants_user ON approval_grants(username, tool_ref);
+CREATE TABLE IF NOT EXISTS notify_prefs (
+    username TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    address TEXT NOT NULL DEFAULT '',
+    verified_at INTEGER,
+    options TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (username, channel)
+);
+CREATE TABLE IF NOT EXISTS notify_codes (
+    username TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    address TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (username, channel)
+);
+CREATE TABLE IF NOT EXISTS notify_log (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    group_id TEXT NOT NULL DEFAULT '',
+    ref TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notify_log_group ON notify_log(group_id, channel, kind);
 CREATE TABLE IF NOT EXISTS flow_versions (
     flow_id TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -130,6 +214,14 @@ CREATE TABLE IF NOT EXISTS flow_versions (
 """
 
 
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    """Databases made by earlier versions lack columns added since; there is no migration framework."""
+    for table, column, definition in (("runs", "outcome", "TEXT NOT NULL DEFAULT ''"),):
+        have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 @contextmanager
 def connection() -> Iterator[sqlite3.Connection]:
     database = data_dir() / "agentflow.db"
@@ -142,6 +234,7 @@ def connection() -> Iterator[sqlite3.Connection]:
         with _lock:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            _add_missing_columns(conn)
             _ready.add(key)
         try:
             os.chmod(database, 0o600)

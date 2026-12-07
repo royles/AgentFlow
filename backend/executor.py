@@ -18,10 +18,10 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
-from backend import db, flowspec, judge, mcp_servers, model_settings, models, security
+from backend import approvals, db, flowspec, judge, mcp_servers, model_settings, models, runslots, security
 from backend.builtin_tools import BUILTINS, Tool
 from backend.errors import BadRequest, NotFound
-from backend.settings import max_agent_steps, run_workers
+from backend.settings import max_agent_steps
 
 log = logging.getLogger("agentflow")
 
@@ -30,7 +30,7 @@ MAX_COLLAB_DEPTH = 3
 MAX_FLOW_DEPTH = 3
 HISTORY_TURNS = 6
 
-_pool = ThreadPoolExecutor(max_workers=run_workers(), thread_name_prefix="run")
+_pool = ThreadPoolExecutor(max_workers=runslots.pool_size(), thread_name_prefix="run")
 _flow_depth: contextvars.ContextVar[int] = contextvars.ContextVar("flow_depth", default=0)
 _cancelled: set[str] = set()
 _cancel_lock = threading.Lock()
@@ -45,6 +45,9 @@ class RunContext:
         self.run_id = run["id"]
         self.spec = run["spec"]
         self.flow_name = run["flow_name"]
+        self.flow_id = run["flow_id"]
+        self.username = run["username"]
+        self.source = run["source"]
         self.request = run["input"]
         self.goal = self.spec.get("goal", "")
         self.cfg = cfg
@@ -69,7 +72,7 @@ class RunContext:
 
     def check(self) -> None:
         with _cancel_lock:
-            if self.run_id in _cancelled:
+            if self.run_id in _cancelled or runslots.root_run.get() in _cancelled:
                 raise Cancelled()
 
 
@@ -103,10 +106,12 @@ def recover() -> int:
     with db.connection() as conn:
         count = conn.execute(
             "UPDATE runs SET status = 'failed', error = 'Interrupted: AgentFlow restarted before this run finished.', finished_at = ? "
-            "WHERE status IN ('queued', 'running')",
+            "WHERE status IN ('queued', 'running', 'waiting')",
             (stamp,),
         ).rowcount
         conn.execute("UPDATE steps SET status = 'cancelled', finished_at = ? WHERE status = 'running'", (stamp,))
+    approvals.recover()
+    with db.connection() as conn:
         conn.execute(f"UPDATE runs SET judgement = ? WHERE {pending}", (lost,))
         conn.execute(f"UPDATE steps SET judgement = ? WHERE {pending}", (lost,))
     if count:
@@ -117,7 +122,19 @@ def recover() -> int:
 def submit(run_id: str) -> Future:
     """Execute on the run pool, as the current user."""
     context = contextvars.copy_context()
-    return _pool.submit(context.run, execute, run_id)
+    return _pool.submit(context.run, _run_top, run_id)
+
+
+def _run_top(run_id: str) -> None:
+    """A top-level run: it holds a run slot except while it waits for a person, and sub-flows share its identity."""
+    token = runslots.root_run.set(run_id)
+    runslots.enter(run_id)
+    try:
+        execute(run_id)
+    finally:
+        runslots.leave(run_id)
+        approvals.finish(run_id)
+        runslots.root_run.reset(token)
 
 
 def cancel(run_id: str) -> None:
@@ -158,9 +175,10 @@ def execute(run_id: str) -> None:
     _update_run(run_id, status="running", started_at=db.now_ms())
     try:
         output = _walk(ctx)
-        _update_run(run_id, status="done", output=output, finished_at=db.now_ms(), tokens_in=ctx.tokens[0], tokens_out=ctx.tokens[1])
+        _update_run(run_id, status="done", output=output, outcome=approvals.outcome(run_id), finished_at=db.now_ms(),
+                    tokens_in=ctx.tokens[0], tokens_out=ctx.tokens[1])
         if judge.auto_enabled(cfg):
-            judge.schedule_run(cfg, run_id, ctx.goal, ctx.request, output)
+            judge.schedule_run(cfg, run_id, ctx.goal, ctx.request, output, approvals.judge_notes(run_id))
     except Cancelled:
         _update_run(run_id, status="cancelled", error="Cancelled.", finished_at=db.now_ms(), tokens_in=ctx.tokens[0], tokens_out=ctx.tokens[1])
     except Exception as exc:
@@ -424,10 +442,15 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
     limit = min(data["max_steps"], max_agent_steps())
     options = {"temperature": data["temperature"]}
     text = ""
+    wrapping = False
     for turn in range(limit + 1):
         ctx.check()
-        offer = tools if turn < limit else []
-        if turn == limit:
+        offer = tools if turn < limit and not wrapping else []
+        if wrapping:
+            messages.append({"role": "user", "content": (
+                "Some actions were not approved, so stop trying. Give your final output now: say what you did, what you could not do and why, "
+                "and a short summary of what is still to do.")})
+        elif turn == limit:
             messages.append({"role": "user", "content": "You have used all your tool calls. Give your final output now."})
         reply = models.chat(ctx.cfg, system, messages, [tool.spec() for tool in offer], model=data["model"], options=options)
         tokens[0] += int(reply["usage"].get("input") or 0)
@@ -437,8 +460,9 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
         if not reply["tool_calls"] or not offer:
             break
         messages.append({"role": "assistant", "content": text, "tool_calls": reply["tool_calls"]})
+        verdicts = approvals.gate(ctx, node, step_id, by_name, reply["tool_calls"], text)
         for call in reply["tool_calls"]:
-            record = _call_tool(ctx, node, step_id, by_name, call, depth)
+            record = _call_tool(ctx, node, step_id, by_name, call, depth, verdicts.get(call["id"]))
             if call["name"] == "choose_route" and str(call["arguments"].get("route", "")) in labels:
                 route = str(call["arguments"]["route"])
             calls.append(record)
@@ -447,6 +471,8 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
             conn.execute("UPDATE steps SET tool_calls = ? WHERE id = ?", (db.dumps(calls), step_id))
         if route and labels and not [c for c in reply["tool_calls"] if c["name"] != "choose_route"] and text:
             break
+        if any(v.declined for v in verdicts.values()) and approvals.wrap_up(ctx):
+            wrapping = True
     if labels and not route:
         lowered = text.lower()
         route = next((label for label in labels if re.search(rf"\b{re.escape(label.lower())}\b", lowered)), labels[0])
@@ -456,20 +482,26 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
     return {"output": text, "tool_calls": calls, "tokens": tokens, "route": targets.get(route, "") if route else "", "route_label": route}
 
 
-def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: dict, depth: int) -> dict:
+def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: dict, depth: int, decision=None) -> dict:
     started = time.monotonic()
     tool = by_name.get(call["name"])
-    record = {"id": call["id"], "name": call["name"], "arguments": call["arguments"], "source": tool.source if tool else "unknown", "error": False}
+    arguments = decision.arguments if decision is not None and decision.proceed else call["arguments"]
+    record = {"id": call["id"], "name": call["name"], "arguments": arguments, "source": tool.source if tool else "unknown", "error": False}
+    if decision is not None:
+        record["approval"] = decision.record
     try:
         if tool is None:
             raise BadRequest(f"There is no tool called {call['name']}.")
-        if tool.source == "agent":
+        if decision is not None and not decision.proceed:
+            record["rejected"] = decision.declined
+            result = decision.message
+        elif tool.source == "agent":
             helper = ctx.nodes[tool.ref.split(":", 1)[1]]
-            request = str(call["arguments"].get("request") or "").strip() or "Help with the original request."
+            request = str(arguments.get("request") or "").strip() or "Help with the original request."
             outcome = run_agent(ctx, helper, [], kind="collaborator", parent_id=step_id, task=f"{node['data']['name']} asks you:\n{request}", depth=depth + 1)
             result = outcome["output"]
         else:
-            result = str(tool.run(call["arguments"], ctx))
+            result = str(tool.run(arguments, ctx))
         record["error"] = result.startswith("Error:")
     except Cancelled:
         raise

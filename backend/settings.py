@@ -56,6 +56,16 @@ def mcp_allowed_hosts() -> list[str]:
     return [item.strip() for item in env("MCP_ALLOWED_HOSTS").split(",") if item.strip()]
 
 
+def grant_anywhere() -> bool:
+    """Whether a person may allow a tool in all of their flows, not just the flow it was asked in."""
+    return env_flag("APPROVAL_GRANT_ANYWHERE", False)
+
+
+def grant_max_days() -> int:
+    """The longest a standing permission may last."""
+    return env_int("APPROVAL_GRANT_MAX_DAYS", 90, 1, 3650)
+
+
 def run_retention_days() -> int:
     """Days to keep runs, their steps and judgements. 0 keeps everything."""
     return env_int("RUN_RETENTION_DAYS", 0, 0, 36500)

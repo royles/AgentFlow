@@ -9,7 +9,7 @@ version, and any old version can be restored as a new one.
 
 import copy
 
-from backend import db, flows, security
+from backend import db, flows, flowspec, security
 from backend.errors import BadRequest, NotFound
 
 _AGENT_FIELDS = (
@@ -26,6 +26,12 @@ def functional(spec: dict) -> dict:
     clean = copy.deepcopy(spec or {})
     for node in clean.get("nodes", []):
         node.pop("position", None)
+        data = node.get("data")
+        # Specs saved before approvals existed have neither field; leaving the defaults out keeps them equal.
+        if node.get("type") == "agent" and isinstance(data, dict) and not (data.get("approval") or {}).get("tools"):
+            data.pop("approval", None)
+    if clean.get("approval_policy") == flowspec.policy(None):
+        clean.pop("approval_policy", None)
     return clean
 
 
@@ -76,11 +82,21 @@ def diff(old_spec: dict | None, old_goal: str, new_spec: dict, new_goal: str) ->
                 changes.append(f"{label} no longer consults {names.get(other, other)}.")
         if bool(a.get("router")) != bool(b.get("router")):
             changes.append(f"{label}: {'is now' if b.get('router') else 'is no longer'} a router.")
+        asked_a, asked_b = a.get("approval", {}).get("tools", []), b.get("approval", {}).get("tools", [])
+        newly = [ref for ref in asked_b if ref not in asked_a]
+        no_longer = [ref for ref in asked_a if ref not in asked_b]
+        if newly:
+            changes.append(f"{label}: now asks first before {', '.join(newly)}.")
+        if no_longer:
+            changes.append(f"{label}: no longer asks first before {', '.join(no_longer)}.")
         gate_a, gate_b = a.get("gate", {}), b.get("gate", {})
         if bool(gate_a.get("enabled")) != bool(gate_b.get("enabled")):
             changes.append(f"{label}: judge gate {'on' if gate_b.get('enabled') else 'off'}.")
         elif gate_b.get("enabled") and gate_a != gate_b:
             changes.append(f"{label}: gate now needs {round(gate_b['threshold'] * 100)} with {gate_b['max_retries']} retr{'y' if gate_b['max_retries'] == 1 else 'ies'}.")
+    policy_a, policy_b = flowspec.policy(old_spec.get("approval_policy")), flowspec.policy(new_spec.get("approval_policy"))
+    if policy_a != policy_b:
+        changes.append(f"Approvals: up to {policy_b['max_requests']} requests per run, waiting {policy_b['timeout_minutes']} minutes.")
     for node_id, new in new_nodes.items():
         old = old_nodes.get(node_id)
         if old is not None and new["type"] != "agent" and old["data"] != new["data"]:

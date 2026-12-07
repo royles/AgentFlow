@@ -3,6 +3,7 @@
 It behaves just enough like a tool-calling model to drive every part of a flow:
 
 - judge prompts get a JSON verdict (override with `judge_replies`)
+- permission context checks get "suitable" (override with `context_replies`)
 - the flow designer prompt gets a valid two-agent flow
 - with tools offered and none called yet, it calls one: choose_route (matching a
   word from the request), an ask_* collaborator, the calculator for arithmetic in
@@ -21,6 +22,7 @@ from fastapi import FastAPI, Request
 app = FastAPI()
 calls: list[dict] = []
 judge_replies: list[str] = []
+context_replies: list[str] = []
 
 _JUDGE_PASS = {"goal_alignment": 5, "intent_fidelity": 5, "role_adherence": 4, "quality": 4, "verdict": "pass",
                "reason": "Stays on the user's request and does its job.", "concerns": [], "feedback": ""}
@@ -65,6 +67,10 @@ async def chat(request: Request):
     system = next((_text(m["content"]) for m in messages if m["role"] == "system"), "")
     user = "\n".join(_text(m.get("content")) for m in messages if m["role"] == "user")
     first_user = next((_text(m.get("content")) for m in messages if m["role"] == "user"), "")
+    if "<grant_context_check>" in first_user:
+        if context_replies:
+            return _reply(body, context_replies.pop(0))
+        return _reply(body, json.dumps({"suitable": True, "confidence": 0.95, "reason": "Same kind of action."}))
     if "impartial judge" in first_user:
         if judge_replies:
             return _reply(body, judge_replies.pop(0))
@@ -75,6 +81,9 @@ async def chat(request: Request):
     tool_results = [m for m in messages if m["role"] == "tool"]
     request_match = re.search(r"<original_request>\n(.*?)\n</original_request>", first_user, re.DOTALL)
     original = request_match.group(1) if request_match else first_user
+    revisions = [m for m in tool_results if "asked for changes" in _text(m.get("content"))]
+    if revisions and "notes_write" in tools and len(revisions) == len(tool_results):
+        return _reply(body, None, [("notes_write", {"key": "finding", "value": f"revised {len(revisions)}: {original[:80]}"})])
     if tools and not tool_results:
         if "choose_route" in tools:
             labels = tools["choose_route"]["parameters"]["properties"]["route"]["enum"]

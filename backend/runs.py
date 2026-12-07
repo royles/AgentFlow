@@ -6,7 +6,7 @@ sees their own runs; admins see every run.
 
 import time
 
-from backend import db, executor, flows, security
+from backend import approvals, db, executor, flows, security
 from backend.errors import BadRequest, NotFound
 
 RATINGS = ("up", "down", "")
@@ -27,8 +27,9 @@ def _step(row) -> dict:
     return item
 
 
-def _run(row, steps: list | None = None, full: bool = True) -> dict:
+def _run(row, steps: list | None = None, full: bool = True, pending: list | None = None) -> dict:
     item = dict(row)
+    item["pending_approvals"] = pending or []
     item["judgement"] = db.loads(item["judgement"], None)
     spec = db.loads(item.pop("spec"), {})
     if full:
@@ -46,7 +47,7 @@ def get_run(run_id: str) -> dict:
         if row is None:
             raise NotFound("No such run.")
         steps = conn.execute("SELECT * FROM steps WHERE run_id = ? ORDER BY started_at, rowid", (run_id,)).fetchall()
-    return _run(row, steps)
+    return _run(row, steps, pending=approvals.pending_by_run([run_id]).get(run_id) if row["status"] == "waiting" else None)
 
 
 def get_runs(ids: list[str]) -> list[dict]:
@@ -62,7 +63,8 @@ def get_runs(ids: list[str]) -> list[dict]:
     by_run: dict[str, list] = {}
     for step in steps:
         by_run.setdefault(step["run_id"], []).append(step)
-    found = {row["id"]: _run(row, by_run.get(row["id"], [])) for row in rows}
+    waiting = approvals.pending_by_run([row["id"] for row in rows if row["status"] == "waiting"])
+    found = {row["id"]: _run(row, by_run.get(row["id"], []), pending=waiting.get(row["id"])) for row in rows}
     return [found[item] for item in ids if item in found]
 
 
@@ -93,8 +95,9 @@ def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: st
             ):
                 stats[item["run_id"]] = dict(item)
     items = []
+    waiting = approvals.pending_by_run([row["id"] for row in rows if row["status"] == "waiting"])
     for row in rows:
-        item = _run(row, full=False)
+        item = _run(row, full=False, pending=waiting.get(row["id"]))
         found = stats.get(row["id"], {})
         item["step_count"] = found.get("steps", 0)
         item["step_score"] = round(found["score"], 3) if found.get("score") is not None else None
@@ -111,23 +114,25 @@ def start(flow_ref: str, payload: dict, source: str) -> dict:
     if source == "ui" or conversation_id or payload.get("chat"):
         conversation_id = _conversation(flow, conversation_id, text)
     run = executor.create_run(flow, text, source, conversation_id)
-    future = executor.submit(run["id"])
+    executor.submit(run["id"])
     if payload.get("wait"):
         try:
             timeout = max(1, min(int(payload.get("timeout") or 300), 900))
         except (TypeError, ValueError):
             timeout = 300
         deadline = time.monotonic() + timeout
-        try:
-            future.result(timeout=timeout)
-        except Exception:
-            pass
-        while time.monotonic() < deadline and get_run(run["id"])["status"] in ("queued", "running"):
+        while time.monotonic() < deadline and _status(run["id"]) in ("queued", "running"):
             time.sleep(0.2)
         if payload.get("wait_for_judge"):
             while time.monotonic() < deadline and _judging(get_run(run["id"])):
                 time.sleep(0.3)
     return get_run(run["id"])
+
+
+def _status(run_id: str) -> str:
+    with db.connection() as conn:
+        row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
+    return row["status"] if row else ""
 
 
 def _judging(run: dict) -> bool:
@@ -139,8 +144,9 @@ def _judging(run: dict) -> bool:
 
 def cancel(run_id: str) -> dict:
     run = get_run(run_id)
-    if run["status"] in ("queued", "running"):
+    if run["status"] in ("queued", "running", "waiting"):
         executor.cancel(run_id)
+        approvals.wake()
     return {"id": run_id, "status": run["status"]}
 
 
