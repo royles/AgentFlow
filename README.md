@@ -131,7 +131,7 @@ Open `http://127.0.0.1:5173/`. The dev server proxies `/api`, `/mcp` and the OAu
 cd frontend && npm run build
 ```
 
-## Cloudera AI
+## Run on Cloudera AI
 
 1. Create a project from this repository. `.project-metadata.yaml` declares the environment variables, the **Install Dependencies** job (`scripts/install.py`) and the application (`start.py`, 2 CPU, 4 GB).
 2. In the project settings, set the variables you need, at least `AGENTFLOW_ADMIN_PASSWORD`, and any AWS or OpenAI settings. Leave `CDSW_APP_PORT` to the platform.
@@ -220,6 +220,7 @@ AgentFlow is built on these open-source projects. Each keeps its own licence.
 | [OpenAI Python SDK](https://github.com/openai/openai-python) | OpenAI client API servers | Apache-2.0 |
 | [HTTPX](https://github.com/encode/httpx) | Model, MCP and web page calls | BSD-3-Clause |
 | [slack_sdk](https://github.com/slackapi/python-slack-sdk) | Slack approval notifications (Socket Mode) | MIT |
+| [python-multipart](https://github.com/Kludex/python-multipart) | Form parsing for sign-in and MCP OAuth | Apache-2.0 |
 | [@xyflow/react](https://github.com/xyflow/xyflow) | The flow designer canvas | MIT |
 | [React](https://github.com/facebook/react) | User interface | MIT |
 | [Vite](https://github.com/vitejs/vite) | UI build | MIT |

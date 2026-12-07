@@ -5,3 +5,4 @@ mcp==2.3.0
 openai==3.60.0
 httpx==0.28.1
 slack_sdk==3.49.0
+python-multipart==0.0.34
