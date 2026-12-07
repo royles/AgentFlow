@@ -8,7 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
-from backend import approvals, flows, runs
+from backend import approvals, flow_service, flows, runs
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import mcp_allowed_hosts
 
@@ -137,3 +137,12 @@ def decide_approval(approval_id: str, decision: str, note: str = "", scope: str 
     """
     item = _guard(lambda: approvals.decide(approval_id, decision, note, None, scope, expires_days, via="mcp"))
     return {"approval_id": item["id"], "status": item["status"], "decision": item["decision"], "run_id": item["root_run_id"]}
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+def list_peers() -> dict:
+    """Other Flow services in this workspace (such as DocFlow, ChartFlow and AgentFlow), what each offers and its MCP URL.
+
+    Empty unless a registry such as IntelligentFlow has shared them. Use it to point a user at the right service.
+    """
+    return flow_service.peers()

@@ -91,6 +91,22 @@ environment_variables:
     default: ""
     description: Twilio account SID for SMS and WhatsApp. Add the auth token on the Notifications page.
     required: false
+  AGENTFLOW_PUBLIC_URL:
+    default: ""
+    description: >
+      This application's URL, such as https://<subdomain>.<workspace domain>. Used for OAuth
+      metadata and announced to a registry. Blank uses the forwarded or Host header.
+    required: false
+  AGENTFLOW_HUB_URL:
+    default: ""
+    description: >
+      Optional URL of a registry such as IntelligentFlow. With AGENTFLOW_HUB_KEY and
+      AGENTFLOW_PUBLIC_URL set, the app announces itself there at startup.
+    required: false
+  AGENTFLOW_HUB_KEY:
+    default: ""
+    description: The registry's announce key (INTELLIGENTFLOW_ANNOUNCE_KEY on the hub).
+    required: false
 
 runtimes:
   - editor: Workbench
