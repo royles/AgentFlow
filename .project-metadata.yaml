@@ -63,6 +63,34 @@ environment_variables:
       Loopback is always allowed. On Cloudera AI, leave this empty to accept
       the application hostname assigned by the platform.
     required: false
+  AGENTFLOW_APPROVAL_GRANT_ANYWHERE:
+    default: "off"
+    description: Let "always accept" cover a tool for every agent. Off limits grants to one agent, or to the exact action.
+    required: false
+  AGENTFLOW_APPROVAL_GRANT_MAX_DAYS:
+    default: "90"
+    description: Longest an "always accept" grant may last, in days.
+    required: false
+  AGENTFLOW_NOTIFY_LISTENERS:
+    default: "on"
+    description: Send approval notifications and read email, Slack and text replies. Set off on a second instance.
+    required: false
+  AGENTFLOW_SMTP_HOST:
+    default: ""
+    description: Outgoing mail server for approval emails. Also set AGENTFLOW_SMTP_FROM; add the password on the Notifications page.
+    required: false
+  AGENTFLOW_IMAP_HOST:
+    default: ""
+    description: Mailbox to read email replies from. Add the user and password on the Notifications page.
+    required: false
+  AGENTFLOW_SLACK_BOT_TOKEN:
+    default: ""
+    description: Slack bot token (xoxb-). Prefer entering it on the Notifications page.
+    required: false
+  AGENTFLOW_TWILIO_ACCOUNT_SID:
+    default: ""
+    description: Twilio account SID for SMS and WhatsApp. Add the auth token on the Notifications page.
+    required: false
 
 runtimes:
   - editor: Workbench

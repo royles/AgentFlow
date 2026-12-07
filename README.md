@@ -140,6 +140,31 @@ cd frontend && npm run build
 
 Runs and judgements that a restart interrupts are marked failed on the next start, so you can run them again. Use a single application instance per data directory. If you run a second instance on shared data, set `AGENTFLOW_SCHEDULER=off` on it so scheduled flows run once.
 
+## Approvals
+
+Mark a tool **Ask first** on an agent (Designer, agent panel) and the person running the flow is asked before it runs. Use it sparingly: reading is never gated, and each flow has a budget (**Approvals** in the flow panel, default 3 requests and 15 minutes) so a run cannot be trapped in questions.
+
+| Answer | Effect |
+| --- | --- |
+| Accept | Do it, this once. |
+| Review | Send a comment (and optionally edit the arguments); the agent revises and asks again, at most twice. |
+| Always accept | Accept and remember: for that exact action, or for the tool. A judge-model check confirms later calls are in the same context. Grants expire (30 days by default) and are listed on **Approvals > Permissions**. |
+| Reject | Not done. The agent looks for another way; after two refusals, or when the budget runs out, it stops and returns what it has with a short statement of what is still to do. The run is marked **partial**. |
+
+No answer counts as no. A paused run keeps no worker busy. Pending approvals do not survive a restart: they expire and the run finishes as partial.
+
+Over the API a run returns `status: "waiting"` with `pending_approvals`; answer with `POST /api/approvals/{id}/decision` or the MCP tool `decide_approval`.
+
+### Notifications
+
+On **Notifications** each person chooses how to be told: a browser or desktop notification (while AgentFlow is open), email, Slack, or SMS/WhatsApp. Addresses are verified with a code before use. Messages go out after a short delay (default one minute), with one reminder at half the waiting time, and one note if a request runs out. Only runs started from the app or a schedule notify; API and MCP callers see the request in the response (opt in on the page to be messaged anyway). Replies must be the single word (`accept`, `review <what to change>`, `always`, `reject`); anything else is not acted on, and the sender must be the verified address.
+
+An admin sets delivery on the same page (or with `AGENTFLOW_*` variables; see `.env.example`). Secrets are stored in the data directory and never shown again.
+
+- **Email**: an SMTP account to send, and an IMAP mailbox to read replies. Replies are matched by a signed reference in the subject.
+- **Slack**: create an app with Socket Mode on; bot scopes `chat:write`, `im:write`, `im:history`; subscribe to the `message.im` event; turn on Interactivity. Enter the bot token (`xoxb-`) and an app-level token (`xapp-`, scope `connections:write`). Each person adds their Slack member ID (profile, three dots, Copy member ID).
+- **SMS/WhatsApp**: a Twilio account and number (and a WhatsApp sender). Replies are read by polling; set `AGENTFLOW_PUBLIC_URL` to also accept Twilio's signed webhook at `/api/notify/twilio`. WhatsApp free-form messages only reach people who wrote to the number in the last 24 hours. `STOP` turns the channel off.
+
 ## Calling flows
 
 The **API & MCP** page makes tokens and shows ready-to-paste snippets.
@@ -153,7 +178,7 @@ curl -s -X POST "$URL/api/flows/<flow>/runs" -H "Authorization: Bearer $TOKEN" \
 
 Without `wait`, poll `GET /api/runs/{id}`. Pass `conversation_id` to continue a chat.
 
-MCP (`$URL/mcp`, Streamable HTTP, bearer token or OAuth): `list_flows`, `describe_flow`, `run_flow`, `get_run`, `rate_run`.
+MCP (`$URL/mcp`, Streamable HTTP, bearer token or OAuth): `list_flows`, `describe_flow`, `run_flow`, `get_run`, `rate_run`, `decide_approval`.
 
 ## Security
 

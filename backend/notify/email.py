@@ -34,12 +34,11 @@ def send(address: str, subject: str, body: str, reply_to_id: str = "") -> str:
     sender = v["smtp_from"]
     message["From"] = sender if "<" in sender else formataddr(("AgentFlow", sender))
     message["To"] = address
-    message["Subject"] = subject
+    message["Subject"] = " ".join(subject.split())
     message["Auto-Submitted"] = "auto-generated"
     message["Message-ID"] = make_msgid(domain=(parseaddr(sender)[1].split("@")[-1] or "agentflow.invalid"))
     if reply_to_id:
-        message["In-Reply-To"] = reply_to_id
-        message["References"] = reply_to_id
+        message["In-Reply-To"] = message["References"] = " ".join(reply_to_id.split())
     message.set_content(body)
     with _smtp() as server:
         server.send_message(message)
