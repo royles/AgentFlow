@@ -26,6 +26,9 @@ from backend.errors import BadRequest, NotFound
 
 LIST_TTL = 60
 CALL_TIMEOUT = 120
+# A test only lists tools, so it gives up sooner (within TEST_TIMEOUT + 10 seconds) and says why,
+# before a caller such as a hub times out waiting for the answer.
+TEST_TIMEOUT = 20
 MAX_RESULT_CHARS = 20_000
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _cache: dict[str, tuple[float, list[dict]]] = {}
@@ -116,9 +119,9 @@ def delete(server_id: str) -> None:
 # --- talking to a server -----------------------------------------------------------------------
 
 @asynccontextmanager
-async def _client(row):
+async def _client(row, read: float = CALL_TIMEOUT):
     headers = db.loads(row["headers"], {})
-    async with httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(30.0, read=CALL_TIMEOUT)) as http:
+    async with httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(min(30.0, read), read=read)) as http:
         async with Client(streamable_http_client(row["url"], http_client=http)) as client:
             yield client
 
@@ -130,20 +133,25 @@ def _redact(text: str, row) -> str:
     return text
 
 
-def _run(coro, row):
+def _run(coro, row, limit: float = CALL_TIMEOUT + 10):
     try:
-        return asyncio.run(asyncio.wait_for(coro, CALL_TIMEOUT + 10))
+        return asyncio.run(asyncio.wait_for(coro, limit))
     except BadRequest:
         raise
     except BaseException as exc:  # anyio wraps transport failures in exception groups
         detail = exc
         while isinstance(detail, BaseExceptionGroup) and detail.exceptions:
             detail = detail.exceptions[0]
+        if isinstance(detail, (TimeoutError, httpx2.TimeoutException)):
+            raise BadRequest(f"MCP server {row['name']} did not answer within {int(limit)}s ({type(detail).__name__}). "
+                             f"Check that AgentFlow can reach {row['url']} from where it runs.") from None
+        if isinstance(detail, httpx2.ConnectError):
+            raise BadRequest(_redact(f"MCP server {row['name']} could not be reached at {row['url']}: {detail}", row)) from None
         raise BadRequest(_redact(f"MCP server {row['name']} failed: {type(detail).__name__}: {detail}", row)) from None
 
 
-async def _list(row) -> list[dict]:
-    async with _client(row) as client:
+async def _list(row, read: float = CALL_TIMEOUT) -> list[dict]:
+    async with _client(row, read) as client:
         result = await client.list_tools()
     tools = []
     for tool in result.tools:
@@ -164,13 +172,13 @@ async def _list(row) -> list[dict]:
     return tools
 
 
-def list_tools(server_id: str, fresh: bool = False) -> list[dict]:
+def list_tools(server_id: str, fresh: bool = False, read: float = CALL_TIMEOUT) -> list[dict]:
     row = _row(server_id)
     with _cache_lock:
         cached = _cache.get(server_id)
     if cached and not fresh and time.monotonic() - cached[0] < LIST_TTL:
         return cached[1]
-    tools = _run(_list(row), row)
+    tools = _run(_list(row, read), row, read + 10)
     with _cache_lock:
         _cache[server_id] = (time.monotonic(), tools)
     return tools
@@ -201,7 +209,7 @@ def call_tool(server_id: str, name: str, arguments: dict) -> str:
 def test(server_id: str) -> dict:
     started = time.monotonic()
     try:
-        tools = list_tools(server_id, fresh=True)
+        tools = list_tools(server_id, fresh=True, read=TEST_TIMEOUT)
         return {"ok": True, "tools": tools, "latency_ms": int((time.monotonic() - started) * 1000), "detail": f"{len(tools)} tools."}
     except BadRequest as exc:
         return {"ok": False, "tools": [], "latency_ms": int((time.monotonic() - started) * 1000), "detail": str(exc)}
