@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, approvals, builtin_tools, designer, executor, flow_service, flows, mcp_servers, model_settings, model_test, notify, runs, schedules, security, templates, transfer, versions,
+    accesslog, approvals, builtin_tools, custom_tools, designer, executor, flow_service, flows, mcp_servers, model_settings, model_test, notify, runs, schedules, security, templates, tool_catalog, transfer, versions,
 )
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
@@ -197,8 +197,53 @@ def list_tools() -> dict:
     return {
         "builtin": [tool.public() for tool in builtin_tools.BUILTINS.values()],
         "mcp_servers": [server for server in mcp_servers.list_servers() if server["enabled"]],
+        "custom": [{**item, "parameters": custom_tools.schema(custom_tools.get(item["id"])["params"])} for item in custom_tools.list_tools()],
         "flows": [{"ref": f"flow:{item['id']}", "name": item["name"], "description": item["description"]} for item in flows.list_flows()],
     }
+
+
+@app.get("/api/tool-catalog")
+def tool_catalog_list() -> dict:
+    """Every tool in one list: built in, custom, MCP servers and flows, with who uses each."""
+    return {"tools": tool_catalog.entries()}
+
+
+@app.get("/api/tool-catalog/detail")
+async def tool_catalog_detail(ref: str) -> dict:
+    """How one tool works: inputs, logic in plain steps, code or definition, and the flows that use it."""
+    return await _threaded(lambda: tool_catalog.detail(ref))
+
+
+@app.post("/api/tool-catalog/try")
+async def tool_catalog_try(payload: dict) -> dict:
+    return await _threaded(lambda: tool_catalog.try_builtin(str(payload.get("ref") or ""), payload.get("arguments") or {}))
+
+
+@app.post("/api/tools/custom", status_code=201)
+def create_custom_tool(payload: dict) -> dict:
+    return _call(lambda: custom_tools.create(payload))
+
+
+@app.post("/api/tools/custom/preview")
+def preview_custom_tool(payload: dict) -> dict:
+    """Check a draft tool and explain it step by step, without saving."""
+    return _call(lambda: custom_tools.preview(payload))
+
+
+@app.post("/api/tools/custom/try")
+async def try_custom_tool(payload: dict) -> dict:
+    """Run a saved tool or a draft once with some inputs."""
+    return await _threaded(lambda: custom_tools.try_it(payload))
+
+
+@app.patch("/api/tools/custom/{tool_id}")
+def update_custom_tool(tool_id: str, payload: dict) -> dict:
+    return _call(lambda: custom_tools.update(tool_id, payload))
+
+
+@app.delete("/api/tools/custom/{tool_id}", status_code=204)
+def delete_custom_tool(tool_id: str) -> None:
+    _call(lambda: custom_tools.delete(tool_id, tool_catalog.where_used(f"custom:{tool_id}")))
 
 
 @app.get("/api/connect")

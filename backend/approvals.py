@@ -68,6 +68,8 @@ class Verdict:
 def needs_approval(node: dict, tool) -> bool:
     if tool.source == "checkpoint":
         return True
+    if node["type"] == "tool":
+        return bool(node["data"].get("ask_first"))
     asked = (node["data"].get("approval") or {}).get("tools") or []
     if not asked:
         return False

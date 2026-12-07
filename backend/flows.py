@@ -65,7 +65,7 @@ def _fields(payload: dict, existing: dict | None) -> dict:
 
 
 def _check_tools(spec: dict) -> None:
-    from backend import mcp_servers
+    from backend import custom_tools, mcp_servers
 
     servers = {item["id"] for item in mcp_servers.list_servers()}
     for ref in flowspec.tool_refs(spec):
@@ -73,6 +73,8 @@ def _check_tools(spec: dict) -> None:
             raise BadRequest(f"Tool {ref} refers to an MCP server that is not registered.")
         if ref.startswith("flow:"):
             get_flow(ref[5:])
+        if ref.startswith("custom:"):
+            custom_tools.get(ref[7:])
 
 
 def _versions():

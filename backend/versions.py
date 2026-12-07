@@ -96,6 +96,22 @@ def diff(old_spec: dict | None, old_goal: str, new_spec: dict, new_goal: str) ->
             changes.append(f"{label}: judge gate {'on' if gate_b.get('enabled') else 'off'}.")
         elif gate_b.get("enabled") and gate_a != gate_b:
             changes.append(f"{label}: gate now needs {round(gate_b['threshold'] * 100)} with {gate_b['max_retries']} retr{'y' if gate_b['max_retries'] == 1 else 'ies'}.")
+    for node_id, new in new_nodes.items():
+        old = old_nodes.get(node_id)
+        if old is None or old["type"] != new["type"] or new["type"] not in ("tool", "approval"):
+            continue
+        a, b = old["data"], new["data"]
+        if a.get("name") != b.get("name"):
+            changes.append(f"Renamed {new['type']} {a.get('name')} to {b.get('name')}.")
+        if new["type"] == "tool":
+            if a.get("tool") != b.get("tool"):
+                changes.append(f"{b['name']}: now runs {b['tool']} instead of {a.get('tool')}.")
+            if a.get("arguments") != b.get("arguments"):
+                changes.append(f"{b['name']}: changed its arguments.")
+            if bool(a.get("ask_first")) != bool(b.get("ask_first")):
+                changes.append(f"{b['name']}: {'now asks first' if b.get('ask_first') else 'no longer asks first'}.")
+        elif a.get("prompt") != b.get("prompt"):
+            changes.append(f"{b['name']}: changed what the reviewer is asked.")
     policy_a, policy_b = flowspec.policy(old_spec.get("approval_policy")), flowspec.policy(new_spec.get("approval_policy"))
     if policy_a != policy_b:
         changes.append(f"Approvals: up to {policy_b['max_requests']} requests per run, waiting {policy_b['timeout_minutes']} minutes.")

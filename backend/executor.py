@@ -12,14 +12,15 @@ linked to the step that asked.
 """
 
 import contextvars
+import json
 import logging
 import re
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
-from backend import approvals, db, flowspec, judge, mcp_servers, model_settings, models, runslots, security
-from backend.builtin_tools import BUILTINS, Tool
+from backend import approvals, custom_tools, db, flowspec, judge, mcp_servers, model_settings, models, runslots, security
+from backend.builtin_tools import BUILTINS, Tool, ToolError
 from backend.errors import BadRequest, NotFound
 from backend.settings import max_agent_steps
 
@@ -292,7 +293,7 @@ def _walk(ctx: RunContext) -> str:
                     continue
                 inputs = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
                 context = contextvars.copy_context()
-                work = run_checkpoint if ctx.nodes[node_id]["type"] == "approval" else run_agent
+                work = {"approval": run_checkpoint, "tool": run_tool_node}.get(ctx.nodes[node_id]["type"], run_agent)
                 running[branch_pool.submit(context.run, work, ctx, ctx.nodes[node_id], inputs)] = node_id
             if not running:
                 if pending and not any(
@@ -330,7 +331,7 @@ def _stopped_statement(ctx: RunContext, blocked: list[dict], state: dict) -> str
     lines = []
     for item in blocked:
         lines.append(f"Stopped at \"{item['node']['data']['name']}\": {item['reason']}. Nothing after that point was done.")
-    left = [node["data"]["name"] for node in ctx.spec["nodes"] if node["type"] == "agent" and state.get(node["id"]) == "skipped"]
+    left = [node["data"]["name"] for node in ctx.spec["nodes"] if node["type"] in ("agent", "tool") and state.get(node["id"]) == "skipped"]
     work = "\n\n".join(item["text"] for item in blocked if item["text"].strip())
     if work:
         lines.append("What was prepared (not approved, so not used):\n" + work)
@@ -386,6 +387,112 @@ def run_checkpoint(ctx: RunContext, node: dict, inputs: list[tuple[dict, str]]) 
         if not isinstance(exc, BadRequest):
             log.exception("Approval check %s failed", node["id"])
         _finish_step(step_id, status="failed", error=str(exc)[:2000])
+        raise
+
+
+# --- a tool step ---------------------------------------------------------------------------------
+
+_PLACEHOLDER = re.compile(r"\{\{\s*(input|request)((?:\.[A-Za-z0-9_\-]+)*)\s*\}\}")
+
+
+def _resolve_tool(ref: str) -> Tool:
+    if ref in BUILTINS:
+        return BUILTINS[ref]
+    if ref.startswith("custom:"):
+        return custom_tools.as_tool(ref[7:])
+    if ref.startswith("flow:"):
+        return _flow_tool(ref[5:])
+    found = mcp_servers.resolve(ref) if ref.startswith("mcp:") else []
+    if not found:
+        raise BadRequest(f"The tool {ref} is not available.")
+    return found[0]
+
+
+def _argument_text(ctx: RunContext, node: dict, template: str, text: str) -> str:
+    def fill(match):
+        base = text if match[1] == "input" else ctx.request
+        path = match[2].strip(".")
+        if not path:
+            return base
+        label = f"{{{{{match[1]}.{path}}}}}"
+        try:
+            value = custom_tools._extract(json.loads(base), path)
+        except ValueError as exc:
+            raise BadRequest(f"{node['data']['name']}: {label} needs the {match[1]} to be JSON, and it is not.") from exc
+        except ToolError as exc:
+            raise BadRequest(f"{node['data']['name']}: {label} found nothing ({exc}).") from exc
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+    return _PLACEHOLDER.sub(fill, template)
+
+
+def _typed(schema: dict, arguments: dict) -> dict:
+    """Arguments typed as the tool's schema says, since a step's arguments are written as text."""
+    typed = dict(arguments)
+    for name, spec in ((schema or {}).get("properties") or {}).items():
+        value, kind = typed.get(name), (spec or {}).get("type")
+        if not isinstance(value, str) or kind not in ("integer", "number", "boolean"):
+            continue
+        try:
+            if kind == "boolean":
+                typed[name] = value.strip().lower() in ("true", "yes", "1")
+            elif kind == "integer":
+                typed[name] = int(float(value))
+            else:
+                number = float(value)
+                typed[name] = int(number) if number.is_integer() else number
+        except ValueError:
+            pass
+    return typed
+
+
+def run_tool_node(ctx: RunContext, node: dict, inputs: list[tuple[dict, str]]) -> dict:
+    """Run one tool with fixed arguments and no model deciding. A failure fails the run, because nothing here can try something else."""
+    data = node["data"]
+    text = inputs[0][1] if len(inputs) == 1 else "\n\n".join(f"## {source['data'].get('name', source['id'])}\n\n{part}" for source, part in inputs)
+    step_id = _insert_step(ctx, node, "tool", 1, "", text)
+    try:
+        ctx.check()
+        tool = _resolve_tool(data["tool"])
+        templates = dict(data["arguments"])
+        required = (tool.parameters or {}).get("required") or list((tool.parameters or {}).get("properties") or {})
+        if not templates and len(required) == 1:
+            templates = {required[0]: "{{input}}"}
+        arguments = _typed(tool.parameters, {key: _argument_text(ctx, node, value, text) for key, value in templates.items()})
+        call = {"id": "step", "name": tool.name, "arguments": arguments}
+        record = {"id": "step", "name": tool.name, "arguments": arguments, "source": tool.source, "error": False}
+        verdict = approvals.gate(ctx, node, step_id, {tool.name: tool}, [call]).get("step")
+        if verdict is not None:
+            record["approval"] = verdict.record
+            if not verdict.proceed:
+                status = verdict.record.get("status")
+                reason = {"rejected": "rejected", "expired": "nobody answered in time"}.get(status, "no more approval requests were allowed in this run")
+                if status == "rejected" and verdict.record.get("note"):
+                    reason = f"rejected: {verdict.record['note']}"
+                record.update(rejected=True, result=f"Not approved: {reason}.")
+                _finish_step(step_id, status="done", output="", model="", tool_calls=[record])
+                return {"output": text, "tool_calls": [], "tokens": [0, 0], "blocked": reason}
+            arguments = record["arguments"] = verdict.arguments
+        started = time.monotonic()
+        result = str(tool.run(arguments, ctx) if tool.source == "flow" else interruptible(ctx, tool.run, arguments, ctx))
+        record["duration_ms"] = int((time.monotonic() - started) * 1000)
+        record["result"] = result[:MAX_TOOL_RESULT] + ("\n[truncated]" if len(result) > MAX_TOOL_RESULT else "")
+        if result.startswith("Error:"):
+            record["error"] = True
+            _finish_step(step_id, status="failed", output="", model="", error=result[:2000], tool_calls=[record])
+            raise BadRequest(f"{data['name']} could not run {tool.title or tool.name}: {result[7:].strip()}")
+        _finish_step(step_id, status="done", output=result, model="", tool_calls=[record])
+        return {"output": result, "tool_calls": [record], "tokens": [0, 0]}
+    except Cancelled:
+        _finish_step(step_id, status="cancelled", error="Cancelled.")
+        raise
+    except Exception as exc:
+        if not isinstance(exc, BadRequest):
+            log.exception("Tool step %s failed", node["id"])
+        with db.connection() as conn:
+            running = conn.execute("SELECT status FROM steps WHERE id = ?", (step_id,)).fetchone()
+        if running and running["status"] == "running":
+            _finish_step(step_id, status="failed", error=str(exc)[:2000])
         raise
 
 
@@ -448,6 +555,8 @@ def _tools(ctx: RunContext, node: dict, depth: int) -> tuple[list[Tool], list[di
             tools.extend(mcp_servers.resolve(ref))
         elif ref.startswith("flow:"):
             tools.append(_flow_tool(ref[5:]))
+        elif ref.startswith("custom:"):
+            tools.append(custom_tools.as_tool(ref[7:]))
     collaborators = [ctx.nodes[c] for c in data["collaborators"] if c in ctx.nodes] if depth < MAX_COLLAB_DEPTH else []
     for helper in collaborators:
         tools.append(Tool(

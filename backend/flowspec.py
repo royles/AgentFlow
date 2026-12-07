@@ -4,6 +4,8 @@ A flow is a goal plus a directed acyclic graph:
 
 - one `input` node: the request from the chat, the API, MCP or a schedule
 - `agent` nodes: an LLM with instructions, tools, and optional collaborators
+- `tool` nodes: one tool run directly, with fixed arguments and no model deciding
+- `approval` nodes: a person checks the work before the flow goes on
 - one `output` node: what the caller gets back
 
 An edge passes the source agent's output to the target. A node with several
@@ -28,8 +30,8 @@ from backend.errors import BadRequest
 
 MAX_NODES = 40
 NODE_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
-TOOL_REF = re.compile(r"^(mcp:[A-Za-z0-9_]{1,40}(/[^\s]{1,128})?|flow:[A-Za-z0-9_]{1,40})$")
-NODE_TYPES = ("input", "agent", "approval", "output")
+TOOL_REF = re.compile(r"^(mcp:[A-Za-z0-9_]{1,40}(/[^\s]{1,128})?|flow:[A-Za-z0-9_]{1,40}|custom:[A-Za-z0-9_]{1,40})$")
+NODE_TYPES = ("input", "agent", "tool", "approval", "output")
 # How a request reaches a flow: the web app chat, the REST API, MCP, or a schedule.
 CHANNELS = ("ux", "api", "mcp", "schedule")
 CHANNEL_NAMES = {"ux": "UX", "api": "API", "mcp": "MCP", "schedule": "schedules"}
@@ -56,6 +58,10 @@ AGENT_DEFAULTS = {
 CHECK_DEFAULTS = {"name": "Approval check", "prompt": ""}
 
 # Asking a person is rare by design: nothing asks unless a tool is ticked, and a run asks at most this often.
+# A step that runs one tool directly, with no model deciding: its arguments are fixed text that can use the earlier steps' output.
+TOOL_STEP_DEFAULTS = {"name": "Tool", "tool": "", "arguments": {}, "ask_first": False}
+MAX_ARGUMENTS = 30
+
 APPROVAL_DEFAULTS = {"max_requests": 3, "timeout_minutes": 15}
 APPROVAL_REF = re.compile(r"^agent:[A-Za-z0-9_-]{1,40}$")
 
@@ -134,6 +140,24 @@ def _check(raw) -> dict:
     return {"name": _text(raw.get("name"), 60) or CHECK_DEFAULTS["name"], "prompt": _text(raw.get("prompt"), 500)}
 
 
+def _tool_step(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    ref = _text(raw.get("tool"), 200)
+    name = _text(raw.get("name"), 60) or TOOL_STEP_DEFAULTS["name"]
+    if not ref:
+        raise BadRequest(f"{name}: choose the tool this step runs.")
+    if ref not in BUILTINS and not TOOL_REF.match(ref):
+        raise BadRequest(f"{name}: unknown tool {ref!r}.")
+    if ref.startswith("mcp:") and "/" not in ref:
+        raise BadRequest(f"{name}: choose one tool from the MCP server, not all of them.")
+    arguments = {}
+    for key, value in (raw.get("arguments") if isinstance(raw.get("arguments"), dict) else {}).items():
+        key = _text(key, 60)
+        if key and len(arguments) < MAX_ARGUMENTS:
+            arguments[key] = str(value if value is not None else "")[:8000]
+    return {"name": name, "tool": ref, "arguments": arguments, "ask_first": bool(raw.get("ask_first"))}
+
+
 def policy(raw) -> dict:
     """How often a run may ask a person, and how long it waits for an answer."""
     raw = raw if isinstance(raw, dict) else {}
@@ -164,7 +188,7 @@ def normalise(spec) -> dict:
         if node_id in ids:
             raise BadRequest(f"Two nodes have the id {node_id!r}.")
         if kind not in NODE_TYPES:
-            raise BadRequest(f"Node {node_id!r} has type {kind!r}; use input, agent, approval or output.")
+            raise BadRequest(f"Node {node_id!r} has type {kind!r}; use input, agent, tool, approval or output.")
         ids.add(node_id)
         position = raw.get("position") if isinstance(raw.get("position"), dict) else {}
         node = {"id": node_id, "type": kind, "position": {"x": _number(position.get("x"), 0, -1e5, 1e5), "y": _number(position.get("y"), 0, -1e5, 1e5)}}
@@ -172,6 +196,8 @@ def normalise(spec) -> dict:
             node["data"] = _agent(raw.get("data"), node_id)
         elif kind == "approval":
             node["data"] = _check(raw.get("data"))
+        elif kind == "tool":
+            node["data"] = _tool_step(raw.get("data"))
         else:
             data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
             node["data"] = {"label": _text(data.get("label"), 60) or ("Request" if kind == "input" else "Answer")}
@@ -233,7 +259,7 @@ def normalise(spec) -> dict:
             if any(not label for label in labels) or len(set(label.lower() for label in labels)) != len(labels):
                 raise BadRequest(f"{data['name']} is a router: give each outgoing connection a different label, such as billing or technical.")
 
-    for check in (node for node in nodes if node["type"] == "approval"):
+    for check in (node for node in nodes if node["type"] in ("approval", "tool")):
         name = check["data"]["name"]
         if not incoming[check["id"]] or not outgoing[check["id"]]:
             raise BadRequest(f"{name} sits between steps: connect something into it and connect it onward.")
@@ -329,8 +355,10 @@ def agent_nodes(spec: dict) -> list[dict]:
 
 
 def tool_refs(spec: dict) -> set[str]:
-    return {ref for node in agent_nodes(spec) for ref in node["data"]["tools"]}
+    refs = {ref for node in agent_nodes(spec) for ref in node["data"]["tools"]}
+    return refs | {node["data"]["tool"] for node in spec["nodes"] if node["type"] == "tool"}
 
 
 def asks_first(spec: dict) -> bool:
-    return any(node["data"].get("approval", {}).get("tools") for node in agent_nodes(spec))
+    return any(node["data"].get("approval", {}).get("tools") for node in agent_nodes(spec)) or any(
+        node["data"].get("ask_first") for node in spec["nodes"] if node["type"] == "tool")
