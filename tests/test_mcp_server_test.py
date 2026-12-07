@@ -61,6 +61,17 @@ class McpServerTestTimeouts(unittest.TestCase):
         result = mcp_servers.test(server["id"])
         self.assertFalse(result["ok"])
         self.assertIn("could not be reached", result["detail"])
+        self.assertIn("Seen from AgentFlow: 127.0.0.1 resolves to 127.0.0.1", result["detail"])
+        self.assertIn("no TCP connection", result["diagnosis"])
+
+    def test_the_diagnosis_names_a_proxy_that_requests_would_use(self):
+        env = {"HTTPS_PROXY": "http://user:secret@proxy.example:3128", "NO_PROXY": ""}
+        with mock.patch.dict(os.environ, env):
+            found = mcp_servers.diagnose("https://docflow.example.invalid/mcp", wait=2)
+        self.assertIn("go through the proxy http://proxy.example:3128", found)
+        self.assertNotIn("secret", found)
+        with mock.patch.dict(os.environ, {**env, "NO_PROXY": "docflow.example.invalid"}):
+            self.assertNotIn("proxy", mcp_servers.diagnose("https://docflow.example.invalid/mcp", wait=2))
 
 
 if __name__ == "__main__":
