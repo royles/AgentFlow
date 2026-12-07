@@ -169,8 +169,20 @@ def _run(coro, row, limit: float = CALL_TIMEOUT + 10):
 
 
 async def _list(row, read: float = CALL_TIMEOUT) -> list[dict]:
-    async with _client(row, read) as client:
+    stack = AsyncExitStack()
+    try:
+        try:
+            client = await asyncio.wait_for(stack.enter_async_context(_client(row, read)), CONNECT_TIMEOUT)
+        except TimeoutError:
+            raise Unreachable(f"MCP server {row['name']} did not open a session within {CONNECT_TIMEOUT}s. "
+                              f"Check that AgentFlow can reach {row['url']} from where it runs.") from None
         result = await client.list_tools()
+    finally:
+        try:
+            await asyncio.wait_for(stack.aclose(), CLOSE_TIMEOUT)
+        except BaseException as problem:
+            if isinstance(problem, (KeyboardInterrupt, SystemExit)):
+                raise
     tools = []
     for tool in result.tools:
         annotations = tool.annotations

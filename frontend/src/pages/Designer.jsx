@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import {
   Background,
   Controls,
@@ -38,6 +38,7 @@ const AGENT_DEFAULTS = {
 
 function AgentNode({ data, selected }) {
   const tools = data.tools || []
+  const names = useContext(ServerNames)
   return (
     <div className={`fnode agent${selected ? " selected" : ""}${data.router ? " router" : ""}`}>
       <Handle id="in" type="target" position={Position.Left} />
@@ -53,7 +54,7 @@ function AgentNode({ data, selected }) {
         {data.gate?.enabled ? <span className="tag gate">gate {Math.round(data.gate.threshold * 100)}</span> : null}
         {tools.slice(0, 3).map((ref) => (
           <span key={ref} className="tag">
-            {toolLabel(ref)}
+            {toolLabel(ref, names)}
           </span>
         ))}
         {tools.length > 3 ? <span className="tag">+{tools.length - 3}</span> : null}
@@ -120,8 +121,17 @@ const NODE_TYPES = { agent: AgentNode, approval: CheckNode, start: InputNode, fi
 const TO_VIEW = { agent: "agent", approval: "approval", input: "start", output: "finish" }
 const TO_SPEC = { agent: "agent", approval: "approval", start: "input", finish: "output" }
 
-function toolLabel(ref) {
-  if (ref.startsWith("mcp:")) return ref.slice(4)
+// Names of the MCP servers, so an agent shows "ChartFlow" rather than the server's id.
+const ServerNames = createContext({})
+
+function mcpName(ref, names) {
+  const [server, tool] = ref.slice(4).split("/")
+  const name = names[server] || server
+  return tool ? `${name} / ${tool}` : name
+}
+
+function toolLabel(ref, names = {}) {
+  if (ref.startsWith("mcp:")) return mcpName(ref, names)
   if (ref.startsWith("flow:")) return "flow"
   return ref.replace(/_/g, " ")
 }
@@ -557,7 +567,10 @@ function DesignerInner({ id, admin, onChange }) {
 
   const viewEdges = [...shownEdges, ...collabEdges(shownNodes)]
 
+  const serverNames = Object.fromEntries(catalog.mcp_servers.map((server) => [server.id, server.name]))
+
   return (
+    <ServerNames.Provider value={serverNames}>
     <div className="designer">
       <header className="designer-head">
         <div>
@@ -794,6 +807,7 @@ function DesignerInner({ id, admin, onChange }) {
         </aside>
       </div>
     </div>
+    </ServerNames.Provider>
   )
 }
 
@@ -1182,6 +1196,7 @@ function Thinking({ data, onChange }) {
 // Choosing which of an agent's tools need a person's answer first. Nothing asks by default,
 // and read-only tools are rarely worth asking about.
 function AskFirst({ data, others, catalog, flowTools, onChange }) {
+  const names = useContext(ServerNames)
   const asked = data.approval?.tools || []
   const rows = []
   const note = (annotations = {}) =>
@@ -1189,7 +1204,7 @@ function AskFirst({ data, others, catalog, flowTools, onChange }) {
   for (const ref of data.tools) {
     const builtin = catalog.builtin.find((item) => item.ref === ref)
     if (builtin) rows.push({ ref, label: builtin.title || builtin.name, hint: note(builtin.annotations), quiet: Boolean(builtin.annotations?.readOnlyHint) })
-    else if (ref.startsWith("mcp:")) rows.push({ ref, label: ref.slice(4).replace("/", " / "), hint: ref.includes("/") ? "Tool on an MCP server" : "Every tool on this MCP server" })
+    else if (ref.startsWith("mcp:")) rows.push({ ref, label: mcpName(ref, names), hint: ref.includes("/") ? "Tool on an MCP server" : "Every tool on this MCP server" })
     else if (ref.startsWith("flow:")) rows.push({ ref, label: flowTools.find((item) => item.ref === ref)?.name || "Another flow", hint: "Runs another flow" })
   }
   for (const id of data.collaborators) {
@@ -1231,15 +1246,25 @@ function AskFirst({ data, others, catalog, flowTools, onChange }) {
 function McpPick({ server, tools, onChange }) {
   const whole = `mcp:${server.id}`
   const [list, setList] = useState(null)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const chosen = tools.filter((ref) => ref.startsWith(`${whole}/`))
 
-  function load() {
+  const load = useCallback(() => {
+    setLoading(true)
+    setError("")
     api
       .mcpServerTools(server.id)
       .then((reply) => setList(reply.tools))
       .catch((err) => setError(err.message))
-  }
+      .finally(() => setLoading(false))
+  }, [server.id])
+
+  // Tools already picked are shown without a click, so what an agent has can be seen.
+  const hasPicks = chosen.length > 0
+  useEffect(() => {
+    if (hasPicks && list === null) load()
+  }, [hasPicks, list, load])
 
   const flip = (ref) => onChange(tools.includes(ref) ? tools.filter((item) => item !== ref) : [...tools.filter((item) => item !== whole), ref])
 
@@ -1255,8 +1280,8 @@ function McpPick({ server, tools, onChange }) {
         {chosen.length ? <span className="muted"> ({chosen.length} picked)</span> : null}
       </label>
       {list === null ? (
-        <button type="button" className="link tiny" onClick={load}>
-          Pick tools…
+        <button type="button" className="link tiny" onClick={load} disabled={loading}>
+          {loading ? "Loading tools…" : error ? "Try again" : "Pick tools…"}
         </button>
       ) : (
         <div className="tool-picks nested">
@@ -1268,7 +1293,7 @@ function McpPick({ server, tools, onChange }) {
           ))}
         </div>
       )}
-      {error ? <p className="tiny why-note">{error}</p> : null}
+      {error ? <p className="tiny why-note">Could not list the tools: {error}</p> : null}
     </div>
   )
 }
