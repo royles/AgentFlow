@@ -1,0 +1,241 @@
+import { useEffect, useRef, useState } from "react"
+import { api } from "./api"
+import { Icon } from "./components"
+
+export const IMPACT = {
+  read: { label: "Reads data", tone: "" },
+  write: { label: "Changes something", tone: "warn" },
+  external: { label: "Reaches outside", tone: "warn" },
+  destructive: { label: "Hard to undo", tone: "danger" },
+  flow: { label: "Runs another flow", tone: "warn" },
+  agent: { label: "Asks another agent", tone: "" },
+}
+
+const SCOPES = {
+  exact: ["This exact action", "Only this action with these values, in this flow."],
+  tool: ["This kind of action, in this flow", "Allowed again only when the request and purpose are the same kind of thing."],
+  anywhere: ["This kind of action, in any flow", "As above, in every flow you run."],
+}
+
+export function timeLeft(ms, now = Date.now()) {
+  const seconds = Math.round((ms - now) / 1000)
+  if (seconds <= 0) return "Expired"
+  if (seconds < 90) return `Expires in ${seconds} s`
+  if (seconds < 5400) return `Expires in ${Math.round(seconds / 60)} min`
+  return `Expires in ${Math.round(seconds / 3600)} h`
+}
+
+function useNow(period = 15000) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), period)
+    return () => clearInterval(timer)
+  }, [period])
+  return now
+}
+
+const show = (value) => (typeof value === "string" ? value : JSON.stringify(value, null, 2))
+
+export function ImpactChip({ impact }) {
+  const info = IMPACT[impact] || IMPACT.write
+  return <span className={`impact ${info.tone}`}>{info.label}</span>
+}
+
+// One request, with the four answers. Accept is the main action; reject is one tap.
+// Review sends comments back to the agent, or lets the person fix the values and accept them.
+export function ApprovalCard({ approval, onDecided, context }) {
+  const [mode, setMode] = useState("")
+  const [note, setNote] = useState("")
+  const [edits, setEdits] = useState({})
+  const [scope, setScope] = useState(approval.grant_scopes?.[0] || "exact")
+  const [days, setDays] = useState(30)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const now = useNow()
+  const ref = useRef(null)
+  const { arguments: args = {} } = approval
+  const keys = Object.keys(args)
+
+  useEffect(() => {
+    if (mode) ref.current?.querySelector("textarea, input, select")?.focus()
+  }, [mode])
+
+  async function answer(decision, extra = {}) {
+    setBusy(true)
+    setError("")
+    try {
+      const reply = await api.decideApproval(approval.id, { decision, note: note.trim(), ...extra })
+      onDecided?.(reply)
+    } catch (err) {
+      setError(err.message)
+      setBusy(false)
+    }
+  }
+
+  const changed = Object.fromEntries(Object.entries(edits).filter(([key, value]) => value !== show(args[key])))
+  const canAlways = (approval.grant_scopes || []).length > 0
+  const left = timeLeft(approval.expires_at, now)
+
+  return (
+    <article className={`approval ${approval.impact}`} role="group" aria-label={`Approval needed: ${approval.summary}`} ref={ref}>
+      <header>
+        <Icon name="shield" size={16} />
+        <h3>{approval.summary}</h3>
+      </header>
+      <div className="approval-meta">
+        <ImpactChip impact={approval.impact} />
+        {context ? <span className="muted">{approval.flow_name}</span> : null}
+        <span className={`muted${left === "Expired" ? " danger-text" : ""}`}>{left}</span>
+        {approval.revision ? <span className="muted">Revised {approval.revision} time{approval.revision === 1 ? "" : "s"}</span> : null}
+      </div>
+      {approval.agent_note ? (
+        <p className="approval-note">
+          <b>{approval.agent}</b> said: {approval.agent_note}
+        </p>
+      ) : null}
+      {keys.length ? (
+        <dl className="approval-args">
+          {keys.map((key) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd>
+                {mode === "review" && typeof args[key] !== "object" ? (
+                  <textarea
+                    rows={Math.min(5, Math.max(1, Math.ceil(show(args[key]).length / 60)))}
+                    value={edits[key] ?? show(args[key])}
+                    onChange={(event) => setEdits({ ...edits, [key]: event.target.value })}
+                    aria-label={`Edit ${key}`}
+                  />
+                ) : (
+                  <pre>{show(args[key])}</pre>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+
+      {mode === "review" ? (
+        <div className="approval-panel">
+          <label>
+            <span>What should change?</span>
+            <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="Tell the agent how to fix it" maxLength={500} />
+          </label>
+          <div className="row">
+            <button type="button" disabled={busy || !note.trim() || Object.keys(changed).length > 0} onClick={() => answer("review")}>
+              Send back to the agent
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy || Object.keys(changed).length === 0}
+              onClick={() => answer("review", { edits: Object.fromEntries(Object.entries(changed).map(([key, value]) => [key, typeof args[key] === "number" && !Number.isNaN(Number(value)) ? Number(value) : value])) })}
+            >
+              Accept with my edits
+            </button>
+            <button type="button" className="ghost" onClick={() => setMode("")}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {mode === "always" ? (
+        <div className="approval-panel">
+          <fieldset>
+            <legend>Accept this, and allow it again</legend>
+            {approval.grant_scopes.map((key) => (
+              <label key={key} className="radio">
+                <input type="radio" name={`scope-${approval.id}`} checked={scope === key} onChange={() => setScope(key)} />
+                <span>
+                  <b>{SCOPES[key][0]}</b>
+                  <small>{SCOPES[key][1]}</small>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          {approval.impact === "destructive" ? <p className="hint">Hard-to-undo actions can only be allowed one exact time.</p> : null}
+          <label>
+            <span>For how long</span>
+            <select value={days} onChange={(event) => setDays(Number(event.target.value))}>
+              <option value={1}>1 day</option>
+              <option value={7}>7 days</option>
+              <option value={30}>30 days</option>
+            </select>
+          </label>
+          <p className="hint">You can remove permissions at any time on the Approvals page.</p>
+          <div className="row">
+            <button type="button" disabled={busy} onClick={() => answer("always_accept", { scope, expires_days: days })}>
+              Accept and allow
+            </button>
+            <button type="button" className="ghost" onClick={() => setMode("")}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {mode === "" ? (
+        <div className="approval-actions">
+          <button type="button" disabled={busy} onClick={() => answer("accept")}>
+            <Icon name="check" size={14} /> Accept
+          </button>
+          {approval.can_review ? (
+            <button type="button" className="secondary" disabled={busy} onClick={() => setMode("review")}>
+              Review…
+            </button>
+          ) : null}
+          {canAlways ? (
+            <button type="button" className="secondary" disabled={busy} onClick={() => setMode("always")}>
+              Always accept…
+            </button>
+          ) : null}
+          <button type="button" className="reject" disabled={busy} onClick={() => answer("reject")}>
+            Reject
+          </button>
+        </div>
+      ) : null}
+      {error ? (
+        <p className="banner" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </article>
+  )
+}
+
+// Several actions asked for in one turn are one request, shown together.
+export function ApprovalList({ approvals, onDecided, context }) {
+  const groups = []
+  for (const item of approvals) {
+    const last = groups.at(-1)
+    if (last && last[0].group_id === item.group_id) last.push(item)
+    else groups.push([item])
+  }
+  return (
+    <div className="approval-list" aria-live="polite">
+      {groups.map((group) => (
+        <div key={group[0].group_id} className="approval-group">
+          {group.length > 1 ? <p className="approval-count">{group.length} actions need your answer</p> : null}
+          {group.map((item) => (
+            <ApprovalCard key={item.id} approval={item} onDecided={onDecided} context={context} />
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+const WORDS = { accepted: "Accepted", auto: "Allowed by a permission", rejected: "Rejected", revised: "Sent back for changes", expired: "No answer", declined: "Not asked (limit reached)", cancelled: "Stopped", pending: "Waiting" }
+
+export function ApprovalResult({ call }) {
+  const info = call.approval
+  if (!info) return null
+  const who = info.by && info.via !== "permission" && info.via !== "system" && info.via !== "limit" ? ` by ${info.by}` : ""
+  return (
+    <span className={`approval-chip ${info.status}`} title={info.note || undefined}>
+      {WORDS[info.status] || info.status}
+      {who}
+    </span>
+  )
+}

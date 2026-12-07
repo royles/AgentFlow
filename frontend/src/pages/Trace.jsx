@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { ApprovalResult } from "../approvals"
 import { Icon, JudgementDetail, Status, Text, Verdict, duration } from "../components"
 
 const KIND_LABEL = { collaborator: "consulted", subflow: "sub-flow" }
@@ -11,7 +12,7 @@ export default function Trace({ run, onClose }) {
   const children = {}
   for (const step of steps) (children[step.parent_id || ""] ||= []).push(step)
   const top = children[""] || []
-  const live = run.status === "queued" || run.status === "running"
+  const live = ["queued", "running", "waiting"].includes(run.status)
   return (
     <aside className="trace">
       <header>
@@ -19,7 +20,7 @@ export default function Trace({ run, onClose }) {
           <p className="lead">Trace</p>
           <h2>{run.flow_name}</h2>
           <p className="muted">
-            <Status status={run.status} /> · {steps.length} step{steps.length === 1 ? "" : "s"} · {duration(run.elapsed_ms)}
+            <Status status={run.status} outcome={run.outcome} /> · {steps.length} step{steps.length === 1 ? "" : "s"} · {duration(run.elapsed_ms)}
             {run.tokens_in || run.tokens_out ? ` · ${run.tokens_in + run.tokens_out} tokens` : ""} · v{run.flow_version}
           </p>
         </div>
@@ -136,10 +137,11 @@ function ToolCall({ call }) {
   const [open, setOpen] = useState(false)
   const args = JSON.stringify(call.arguments || {})
   return (
-    <div className={`call${call.error ? " error" : ""}`}>
+    <div className={`call${call.error ? " error" : ""}${call.rejected ? " rejected" : ""}`}>
       <button type="button" className="call-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <Icon name={call.source === "agent" ? "users" : call.source === "route" ? "route" : "wrench"} size={12} />
         <code>{call.name}</code>
+        <ApprovalResult call={call} />
         <span className="call-args">{args.length > 80 ? `${args.slice(0, 80)}…` : args}</span>
         {call.duration_ms !== undefined ? <small>{duration(call.duration_ms)}</small> : null}
       </button>

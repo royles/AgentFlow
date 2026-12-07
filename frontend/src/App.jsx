@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useState } from "react"
 import { api, paths, peek, setCsrf } from "./api"
 import { Icon } from "./components"
 import Access from "./pages/Access"
+import Approvals from "./pages/Approvals"
 import Chat from "./pages/Chat"
 import Connect from "./pages/Connect"
 import Login from "./pages/Login"
@@ -42,7 +43,7 @@ function readRoute() {
   if (chat) return { name: "chat", id: decodeURIComponent(chat[1]), params }
   const run = hash.match(/^\/runs\/([^/]+)$/)
   if (run) return { name: "runs", id: decodeURIComponent(run[1]), params }
-  const simple = hash.match(/^\/(new|runs|schedules|quality|tools|models|connect|access)$/)
+  const simple = hash.match(/^\/(new|runs|approvals|schedules|quality|tools|models|connect|access)$/)
   if (simple) return { name: simple[1], params }
   return { name: "home", params }
 }
@@ -77,6 +78,7 @@ function Workspace({ user, auth, onSignOut }) {
   const [route, setRoute] = useState(readRoute)
   const [flows, setFlows] = useState(() => peek(paths.flows)?.flows || [])
   const [loaded, setLoaded] = useState(() => Boolean(peek(paths.flows)))
+  const [waiting, setWaiting] = useState(0)
   const admin = user.roles.includes("admin")
 
   const refresh = useCallback(
@@ -96,6 +98,28 @@ function Workspace({ user, auth, onSignOut }) {
     return () => window.removeEventListener("hashchange", onChange)
   }, [refresh])
 
+  // How many requests wait for this person: one request at a time, paused while the tab is hidden.
+  const countWaiting = useCallback(() => api.approvalCount().then((reply) => setWaiting(reply.pending)).catch(() => {}), [])
+  useEffect(() => {
+    let stop = false
+    ;(async () => {
+      while (!stop) {
+        if (!document.hidden) await countWaiting()
+        await new Promise((resolve) => setTimeout(resolve, document.hidden ? 5000 : 8000))
+      }
+    })()
+    const visible = () => !document.hidden && countWaiting()
+    document.addEventListener("visibilitychange", visible)
+    return () => {
+      stop = true
+      document.removeEventListener("visibilitychange", visible)
+    }
+  }, [countWaiting])
+
+  useEffect(() => {
+    document.title = waiting ? `(${waiting}) Approval needed · AgentFlow` : "AgentFlow"
+  }, [waiting])
+
   useEffect(() => {
     const idle = window.requestIdleCallback || ((work) => setTimeout(work, 1500))
     idle(() => loadDesigner().catch(() => {}))
@@ -111,6 +135,7 @@ function Workspace({ user, auth, onSignOut }) {
   const activeFlow = route.name === "chat" || route.name === "design" ? route.id : null
   const work = [
     ["runs", "list", "Runs"],
+    ["approvals", "shield", "Approvals"],
     ["schedules", "calendar", "Schedules"],
     ["quality", "gauge", "Quality"],
   ]
@@ -153,6 +178,7 @@ function Workspace({ user, auth, onSignOut }) {
             <a key={name} href={`#/${name}`} aria-current={route.name === name ? "page" : undefined}>
               <Icon name={icon} size={15} />
               <span>{label}</span>
+              {name === "approvals" && waiting ? <b className="count" aria-label={`${waiting} waiting for you`}>{waiting}</b> : null}
             </a>
           ))}
         </nav>
@@ -180,6 +206,7 @@ function Workspace({ user, auth, onSignOut }) {
         ) : null}
         {route.name === "new" ? <Page><NewFlow onChange={refresh} /></Page> : null}
         {route.name === "runs" ? <Page><Runs key={route.id || "all"} id={route.id} flows={flows} params={route.params} /></Page> : null}
+        {route.name === "approvals" ? <Page><Approvals params={route.params} onChange={countWaiting} /></Page> : null}
         {route.name === "schedules" ? <Page><Schedules flows={flows} params={route.params} /></Page> : null}
         {route.name === "quality" ? <Page><Quality flows={flows} params={route.params} /></Page> : null}
         {route.name === "tools" ? <Page><Tools admin={admin} /></Page> : null}

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { api, paths, peek } from "../api"
-import { Icon, Text, Verdict, ago, duration } from "../components"
+import { ApprovalList } from "../approvals"
+import { Icon, Status, Text, Verdict, ago, duration } from "../components"
 import Trace from "./Trace"
 
-const busy = (run) => run.status === "queued" || run.status === "running"
+const busy = (run) => run.status === "queued" || run.status === "running" || run.status === "waiting"
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // Stop watching a judge that has not answered in this long; the run's page can judge it again.
 const JUDGE_PATIENCE_MS = 5 * 60 * 1000
@@ -69,7 +70,7 @@ export default function Chat({ id, summary, canEdit, params }) {
           setTurns((current) => current.map((item) => byId[item.id] || item))
           const running = reply.runs.some(busy)
           if (!running && Date.now() - started > JUDGE_PATIENCE_MS) return
-          delay = running ? 700 : 2000
+          delay = reply.runs.some((run) => run.status === "waiting") ? 1500 : running ? 700 : 2000
         } catch {
           delay = Math.min(delay * 2, 10000)
         }
@@ -247,6 +248,7 @@ function Welcome({ flow }) {
 
 function Turn({ run, active, onTrace, onUpdate }) {
   const running = busy(run)
+  const waiting = run.status === "waiting"
   const working = (run.steps || []).filter((step) => step.status === "running").map((step) => step.name)
   return (
     <div className="turn">
@@ -260,7 +262,7 @@ function Turn({ run, active, onTrace, onUpdate }) {
               <span />
             </div>
             <span className="muted">
-              {run.sending ? "Sending…" : working.length ? `${working.join(", ")} working…` : run.status === "queued" ? "Queued…" : "Starting…"}
+              {run.sending ? "Sending…" : waiting ? "Waiting for your answer…" : working.length ? `${working.join(", ")} working…` : run.status === "queued" ? "Queued…" : "Starting…"}
             </span>
             {run.sending ? null : (
               <button type="button" className="ghost small" onClick={() => api.cancelRun(run.id).catch(() => {})}>
@@ -269,8 +271,10 @@ function Turn({ run, active, onTrace, onUpdate }) {
             )}
           </div>
         ) : null}
+        {waiting ? <ApprovalList approvals={run.pending_approvals || []} onDecided={() => api.getRun(run.id).then(onUpdate).catch(() => {})} /> : null}
         {run.status === "done" ? (
           <div className="answer">
+            {run.outcome === "partial" ? <p className="partial-note"><Status status="done" outcome="partial" /> Not everything was done, because an action was rejected or not answered.</p> : null}
             <Text text={run.output} />
           </div>
         ) : null}

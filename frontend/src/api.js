@@ -108,6 +108,12 @@ export const api = {
   getConversation: (id) => get(paths.conversation(id)),
   deleteConversation: (id) => request(`/api/conversations/${id}`, { method: "DELETE" }),
 
+  listApprovals: (params) => request(`/api/approvals${query(params)}`),
+  approvalCount: () => request("/api/approvals/count"),
+  decideApproval: (id, payload) => request(`/api/approvals/${id}/decision`, json("POST", { source: "ui", ...payload })),
+  listGrants: () => request("/api/approval-grants"),
+  revokeGrant: (id) => request(`/api/approval-grants/${id}`, { method: "DELETE" }),
+
   quality: (params) => request(`/api/quality${query(params)}`),
 
   listSchedules: (flowId) => request(`/api/schedules${query({ flow_id: flowId })}`),

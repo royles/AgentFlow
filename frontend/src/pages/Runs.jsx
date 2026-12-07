@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { api } from "../api"
+import { ApprovalList } from "../approvals"
 import { Icon, Status, Text, Verdict, ago, duration, grade, pct, when } from "../components"
 import { Rating } from "./Chat"
 import Trace from "./Trace"
@@ -46,7 +47,7 @@ function RunList({ flows, params }) {
     load()
   }, [load])
 
-  const live = reply.runs.some((run) => run.status === "queued" || run.status === "running")
+  const live = reply.runs.some((run) => ["queued", "running", "waiting"].includes(run.status))
   usePoll(live, load, 2000)
 
   const set = (key) => (event) => {
@@ -71,7 +72,7 @@ function RunList({ flows, params }) {
         </select>
         <select value={filters.status} onChange={set("status")} aria-label="Status">
           <option value="">Any status</option>
-          {["queued", "running", "done", "failed", "cancelled"].map((value) => (
+          {["queued", "running", "waiting", "done", "failed", "cancelled"].map((value) => (
             <option key={value}>{value}</option>
           ))}
         </select>
@@ -121,7 +122,7 @@ function RunList({ flows, params }) {
                   {run.username ? <small className="muted"> · {run.username}</small> : null}
                 </td>
                 <td>
-                  <Status status={run.status} />
+                  <Status status={run.status} outcome={run.outcome} />
                 </td>
                 <td onClick={(event) => event.stopPropagation()}>
                   <Verdict judgement={run.judgement} compact />
@@ -177,6 +178,7 @@ function RunDetail({ id }) {
     run &&
     (run.status === "queued" ||
       run.status === "running" ||
+      run.status === "waiting" ||
       run.judgement?.pending ||
       (run.steps || []).some((step) => step.judgement?.pending))
   usePoll(Boolean(pending), load, 1000)
@@ -207,11 +209,11 @@ function RunDetail({ id }) {
           <h1>{run.flow_name}</h1>
           <p>
             {when(run.created_at)} · from {run.source}
-            {run.username ? ` by ${run.username}` : ""} · <Status status={run.status} />
+            {run.username ? ` by ${run.username}` : ""} · <Status status={run.status} outcome={run.outcome} />
           </p>
         </div>
         <span className="spacer" />
-        {run.status === "queued" || run.status === "running" ? (
+        {run.status === "queued" || run.status === "running" || run.status === "waiting" ? (
           <button type="button" className="secondary" onClick={() => api.cancelRun(run.id).then(load)}>
             <Icon name="stop" size={13} /> Stop
           </button>
@@ -226,6 +228,8 @@ function RunDetail({ id }) {
         </a>
       </div>
       {error ? <p className="banner">{error}</p> : null}
+      {run.status === "waiting" ? <ApprovalList approvals={run.pending_approvals || []} onDecided={load} /> : null}
+      {run.outcome === "partial" ? <p className="notice">Some of this was not done: an action was rejected or not answered. The answer says what is left.</p> : null}
       <div className="columns run-columns">
         <div className="run-main">
           <section className="panel">

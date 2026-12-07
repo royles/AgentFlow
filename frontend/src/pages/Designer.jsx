@@ -30,6 +30,7 @@ const AGENT_DEFAULTS = {
   max_steps: 6,
   router: false,
   gate: { enabled: false, threshold: 0.7, max_retries: 1 },
+  approval: { tools: [] },
 }
 
 function AgentNode({ data, selected }) {
@@ -45,6 +46,7 @@ function AgentNode({ data, selected }) {
       {data.role ? <p className="fnode-role">{data.role}</p> : null}
       <div className="fnode-tags">
         {data.router ? <span className="tag route">router</span> : null}
+        {data.approval?.tools?.length ? <span className="tag ask" title="Asks you first">asks first</span> : null}
         {data.gate?.enabled ? <span className="tag gate">gate {Math.round(data.gate.threshold * 100)}</span> : null}
         {tools.slice(0, 3).map((ref) => (
           <span key={ref} className="tag">
@@ -144,9 +146,10 @@ function collabEdges(nodes) {
   )
 }
 
-function toSpec(nodes, edges, goal) {
+function toSpec(nodes, edges, goal, policy) {
   return {
     goal,
+    ...(policy ? { approval_policy: policy } : {}),
     nodes: nodes.map((node) => ({ id: node.id, type: TO_SPEC[node.type], position: { x: Math.round(node.position.x), y: Math.round(node.position.y) }, data: node.data })),
     edges: edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target, label: edge.data?.label || "" })),
   }
@@ -244,9 +247,9 @@ function DesignerInner({ id, admin, onChange }) {
       const view = toView(next.spec, next.can_edit)
       setNodes(view.nodes)
       setEdges(view.edges)
-      const nextMeta = { name: next.name, description: next.description, goal: next.goal, visibility: next.visibility, owner: next.owner }
+      const nextMeta = { name: next.name, description: next.description, goal: next.goal, visibility: next.visibility, owner: next.owner, approval_policy: next.spec.approval_policy }
       setMeta(nextMeta)
-      setSaved(JSON.stringify([nextMeta, toSpec(view.nodes, view.edges, next.goal)]))
+      setSaved(JSON.stringify([nextMeta, toSpec(view.nodes, view.edges, next.goal, nextMeta.approval_policy)]))
     },
     [setNodes, setEdges],
   )
@@ -259,7 +262,7 @@ function DesignerInner({ id, admin, onChange }) {
     if (admin) api.users().then((reply) => setUsers(reply.users)).catch(() => {})
   }, [id, admin, adopt])
 
-  const spec = useMemo(() => (meta ? toSpec(nodes, edges, meta.goal) : null), [nodes, edges, meta])
+  const spec = useMemo(() => (meta ? toSpec(nodes, edges, meta.goal, meta.approval_policy) : null), [nodes, edges, meta])
   const specKey = spec ? JSON.stringify({ ...spec, nodes: spec.nodes.map((node) => ({ ...node, position: null })) }) : ""
   const dirty = Boolean(meta && spec && JSON.stringify([meta, spec]) !== saved)
 
@@ -836,6 +839,30 @@ function FlowInspector({ meta, setMeta, flow, users, onDelete }) {
       <Field label="Goal" hint="What every run must achieve. The judge scores each agent and the final answer against this and the original request.">
         <textarea rows={4} value={meta.goal} onChange={(event) => setMeta({ ...meta, goal: event.target.value })} maxLength={4000} />
       </Field>
+      <h3>Approvals</h3>
+      <p className="hint">
+        Agents only ask when you tick "Ask first" on one of their tools. These limits stop a run from being held up by questions.
+      </p>
+      <div className="split">
+        <Field label="Most requests per run" hint="After this many, agents stop asking and say what is left.">
+          <input
+            type="number"
+            min={1}
+            max={20}
+            value={meta.approval_policy?.max_requests ?? 3}
+            onChange={(event) => setMeta({ ...meta, approval_policy: { ...meta.approval_policy, max_requests: Number(event.target.value) } })}
+          />
+        </Field>
+        <Field label="Wait for an answer (minutes)" hint="No answer counts as no, never as yes.">
+          <input
+            type="number"
+            min={1}
+            max={1440}
+            value={meta.approval_policy?.timeout_minutes ?? 15}
+            onChange={(event) => setMeta({ ...meta, approval_policy: { ...meta.approval_policy, timeout_minutes: Number(event.target.value) } })}
+          />
+        </Field>
+      </div>
       <Sharing
         value={meta.visibility}
         onChange={(visibility) => setMeta({ ...meta, visibility })}
@@ -934,6 +961,8 @@ function AgentInspector({ node, nodes, edges, catalog, flowId, onChange, onDelet
         </>
       ) : null}
 
+      <AskFirst data={data} others={others} catalog={catalog} flowTools={flowTools} onChange={onChange} />
+
       <h3>Collaborators</h3>
       <p className="hint">Agents this one can consult while it works, as tools. A collaborator with no connections is a helper only reached this way.</p>
       <div className="tool-picks">
@@ -1002,6 +1031,44 @@ function AgentInspector({ node, nodes, edges, catalog, flowId, onChange, onDelet
         <p className="tiny muted">Node id {node.id}</p>
       </details>
     </section>
+  )
+}
+
+// Choosing which of an agent's tools need a person's answer first. Nothing asks by default,
+// and read-only tools are rarely worth asking about.
+function AskFirst({ data, others, catalog, flowTools, onChange }) {
+  const asked = data.approval?.tools || []
+  const rows = []
+  const note = (annotations = {}) =>
+    annotations.destructiveHint ? "Hard to undo" : annotations.readOnlyHint ? (annotations.openWorldHint ? "Reads from outside" : "Read only") : annotations.openWorldHint ? "Reaches outside" : "Changes something"
+  for (const ref of data.tools) {
+    const builtin = catalog.builtin.find((item) => item.ref === ref)
+    if (builtin) rows.push({ ref, label: builtin.title || builtin.name, hint: note(builtin.annotations), quiet: Boolean(builtin.annotations?.readOnlyHint) })
+    else if (ref.startsWith("mcp:")) rows.push({ ref, label: ref.slice(4).replace("/", " / "), hint: ref.includes("/") ? "Tool on an MCP server" : "Every tool on this MCP server" })
+    else if (ref.startsWith("flow:")) rows.push({ ref, label: flowTools.find((item) => item.ref === ref)?.name || "Another flow", hint: "Runs another flow" })
+  }
+  for (const id of data.collaborators) {
+    const other = others.find((item) => item.id === id)
+    if (other) rows.push({ ref: `agent:${id}`, label: `Ask ${other.data.name}`, hint: "Hands work to another agent" })
+  }
+  if (rows.length === 0) return null
+  const flip = (ref) => onChange({ approval: { tools: asked.includes(ref) ? asked.filter((item) => item !== ref) : [...asked, ref] } })
+  return (
+    <>
+      <h3>Ask first</h3>
+      <p className="hint">Before one of these runs, you are asked to accept, review or reject it. Use it sparingly, for actions that matter.</p>
+      <div className="ask-rows">
+        {rows.map((row) => (
+          <label key={row.ref} className={`check ask-row${row.quiet ? " quiet" : ""}`}>
+            <input type="checkbox" checked={asked.includes(row.ref)} onChange={() => flip(row.ref)} />
+            <span>
+              {row.label}
+              <small>{row.hint}</small>
+            </span>
+          </label>
+        ))}
+      </div>
+    </>
   )
 }
 

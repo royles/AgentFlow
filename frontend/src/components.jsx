@@ -48,6 +48,8 @@ const ICONS = {
   redo: "M15 14l5-5-5-5M20 9H9a5 5 0 000 10h3",
   download: "M12 3v12M7 10l5 5 5-5M5 21h14",
   upload: "M12 15V3M7 8l5-5 5 5M5 21h14",
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3zM9 12l2 2 4-4",
+  bell: "M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 01-3.4 0",
   eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 100-6 3 3 0 000 6z",
 }
 
@@ -252,6 +254,12 @@ export function Text({ text }) {
     })
 }
 
-export function Status({ status }) {
-  return <span className={`status ${status}`}>{status}</span>
+export function Status({ status, outcome }) {
+  const shown = status === "done" && outcome === "partial" ? "partial" : status
+  const title = shown === "partial" ? "Finished, but something was not done because an action was refused or not answered." : shown === "waiting" ? "Waiting for a person to answer." : undefined
+  return (
+    <span className={`status ${shown}`} title={title}>
+      {shown}
+    </span>
+  )
 }
