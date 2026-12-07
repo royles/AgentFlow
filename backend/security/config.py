@@ -18,4 +18,5 @@ ADMIN_ROUTES = [
     ({"PUT", "POST"}, re.compile(r"^/api/models(/test)?$")),
     ({"POST", "PUT", "PATCH", "DELETE"}, re.compile(r"^/api/mcp-servers(/.*)?$")),
     ({"GET", *_WRITE}, re.compile(r"^/api/auth/users(/.*)?$")),
+    ({"GET", *_WRITE}, re.compile(r"^/api/notify/delivery$")),
 ]

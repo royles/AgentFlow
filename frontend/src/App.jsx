@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from "react"
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { api, paths, peek, setCsrf } from "./api"
 import { Icon } from "./components"
 import Access from "./pages/Access"
@@ -7,6 +7,7 @@ import Chat from "./pages/Chat"
 import Connect from "./pages/Connect"
 import Login from "./pages/Login"
 import Models from "./pages/Models"
+import Notifications from "./pages/Notifications"
 import NewFlow from "./pages/NewFlow"
 import Quality from "./pages/Quality"
 import Runs from "./pages/Runs"
@@ -43,7 +44,7 @@ function readRoute() {
   if (chat) return { name: "chat", id: decodeURIComponent(chat[1]), params }
   const run = hash.match(/^\/runs\/([^/]+)$/)
   if (run) return { name: "runs", id: decodeURIComponent(run[1]), params }
-  const simple = hash.match(/^\/(new|runs|approvals|schedules|quality|tools|models|connect|access)$/)
+  const simple = hash.match(/^\/(new|runs|approvals|notifications|schedules|quality|tools|models|connect|access)$/)
   if (simple) return { name: simple[1], params }
   return { name: "home", params }
 }
@@ -99,7 +100,36 @@ function Workspace({ user, auth, onSignOut }) {
   }, [refresh])
 
   // How many requests wait for this person: one request at a time, paused while the tab is hidden.
-  const countWaiting = useCallback(() => api.approvalCount().then((reply) => setWaiting(reply.pending)).catch(() => {}), [])
+  const browserOn = useRef(false)
+  const seen = useRef(null)
+  const refreshPrefs = useCallback(
+    () => api.notifyPrefs().then((reply) => (browserOn.current = reply.channels.browser.enabled)).catch(() => {}),
+    [],
+  )
+  useEffect(() => {
+    refreshPrefs()
+  }, [refreshPrefs])
+  const countWaiting = useCallback(async () => {
+    try {
+      const reply = await api.approvalCount()
+      setWaiting(reply.pending)
+      if (!browserOn.current || !("Notification" in window) || Notification.permission !== "granted") return
+      const list = reply.pending ? (await api.listApprovals({ status: "pending", limit: 20 })).approvals : []
+      const known = seen.current
+      seen.current = new Set(list.map((item) => item.group_id))
+      const fresh = known ? list.filter((item) => !known.has(item.group_id)) : []
+      if (fresh.length && (document.hidden || !document.hasFocus())) {
+        const note = new Notification("Approval needed", { body: fresh.length > 1 ? `${fresh.length} actions are waiting for you.` : fresh[0].summary, tag: fresh[0].group_id })
+        note.onclick = () => {
+          window.focus()
+          window.location.hash = "#/approvals"
+          note.close()
+        }
+      }
+    } catch {
+      // The next poll tries again.
+    }
+  }, [])
   useEffect(() => {
     let stop = false
     ;(async () => {
@@ -140,6 +170,7 @@ function Workspace({ user, auth, onSignOut }) {
     ["quality", "gauge", "Quality"],
   ]
   const foot = [
+    ["notifications", "bell", "Notifications"],
     ["tools", "wrench", "Tools"],
     admin ? ["models", "cpu", "Models"] : null,
     ["connect", "plug", "API & MCP"],
@@ -207,6 +238,7 @@ function Workspace({ user, auth, onSignOut }) {
         {route.name === "new" ? <Page><NewFlow onChange={refresh} /></Page> : null}
         {route.name === "runs" ? <Page><Runs key={route.id || "all"} id={route.id} flows={flows} params={route.params} /></Page> : null}
         {route.name === "approvals" ? <Page><Approvals params={route.params} onChange={countWaiting} /></Page> : null}
+        {route.name === "notifications" ? <Page><Notifications admin={admin} onChange={refreshPrefs} /></Page> : null}
         {route.name === "schedules" ? <Page><Schedules flows={flows} params={route.params} /></Page> : null}
         {route.name === "quality" ? <Page><Quality flows={flows} params={route.params} /></Page> : null}
         {route.name === "tools" ? <Page><Tools admin={admin} /></Page> : null}

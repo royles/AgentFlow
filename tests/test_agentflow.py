@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 os.environ["AGENTFLOW_DATA_DIR"] = tempfile.mkdtemp(prefix="agentflow-test-")
 os.environ["AGENTFLOW_AUTH"] = "on"
 os.environ["AGENTFLOW_SCHEDULER"] = "off"
+os.environ["AGENTFLOW_NOTIFY_LISTENERS"] = "off"
 
 import httpx
 

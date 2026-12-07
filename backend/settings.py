@@ -48,6 +48,11 @@ def allow_private_urls() -> bool:
     return env_flag("ALLOW_PRIVATE_URLS", False)
 
 
+def notify_listeners() -> bool:
+    """Send notifications and read replies from email, Slack and SMS in the background."""
+    return env_flag("NOTIFY_LISTENERS", True)
+
+
 def scheduler_enabled() -> bool:
     return env_flag("SCHEDULER", True)
 

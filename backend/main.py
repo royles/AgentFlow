@@ -1,11 +1,12 @@
 """FastAPI application: JSON API, React UI, and the MCP endpoint."""
 
+import html
 import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
@@ -13,13 +14,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, approvals, builtin_tools, designer, executor, flows, mcp_servers, model_settings, model_test, runs, schedules, security, templates, transfer, versions,
+    accesslog, approvals, builtin_tools, designer, executor, flows, mcp_servers, model_settings, model_test, notify, runs, schedules, security, templates, transfer, versions,
 )
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
 from backend.security import oauth, routes as auth_routes
 from backend.security.middleware import PUBLIC_API, SecurityMiddleware
-from backend.settings import ROOT, run_retention_days, scheduler_enabled
+from backend.settings import ROOT, notify_listeners, run_retention_days, scheduler_enabled
 
 DIST = ROOT / "frontend" / "dist"
 log = logging.getLogger("agentflow")
@@ -46,9 +47,12 @@ async def lifespan(_app: FastAPI):
     _call_quietly(lambda: runs.purge(run_retention_days()))
     if scheduler_enabled():
         schedules.start()
+    if notify_listeners():
+        notify.start()
     async with mcp.session_manager.run():
         yield
     schedules.stop()
+    notify.stop()
 
 
 API_DESCRIPTION = """REST API for AgentFlow: design agent flows, run and chat with them, schedule them, and read the judge's verdicts.
@@ -387,6 +391,64 @@ def list_grants(everyone: bool = False) -> dict:
 @app.delete("/api/approval-grants/{grant_id}")
 def revoke_grant(grant_id: str) -> dict:
     return _call(lambda: approvals.revoke_grant(grant_id))
+
+
+# --- notifications -----------------------------------------------------------------------------
+
+@app.get("/api/notify/prefs")
+def get_notify_prefs() -> dict:
+    """How you are told about requests: browser, email, Slack, SMS or WhatsApp, and which are set up on this server."""
+    return _call(lambda: notify.prefs.public(security.current_user()))
+
+
+@app.put("/api/notify/prefs/{channel}")
+def set_notify_channel(channel: str, payload: dict) -> dict:
+    return _call(lambda: notify.prefs.set_channel(security.current_user(), channel, payload))
+
+
+@app.post("/api/notify/prefs/{channel}/verify")
+async def verify_notify_channel(channel: str) -> dict:
+    return await _threaded(lambda: notify.prefs.start_verification(security.current_user(), channel))
+
+
+@app.post("/api/notify/prefs/{channel}/confirm")
+def confirm_notify_channel(channel: str, payload: dict) -> dict:
+    return _call(lambda: notify.prefs.confirm(security.current_user(), channel, str(payload.get("code") or "")))
+
+
+@app.post("/api/notify/prefs/{channel}/test")
+async def test_notify_channel(channel: str) -> dict:
+    return await _threaded(lambda: notify.send_test(security.current_user(), channel))
+
+
+@app.put("/api/notify/settings")
+def set_notify_settings(payload: dict) -> dict:
+    return _call(lambda: notify.prefs.set_general(security.current_user(), payload))
+
+
+@app.get("/api/notify/delivery")
+def get_delivery() -> dict:
+    """Admin: the mail, Slack and Twilio settings. Secrets are never returned."""
+    return notify.config.public()
+
+
+@app.put("/api/notify/delivery")
+def set_delivery(payload: dict) -> dict:
+    return _call(lambda: notify.config.save_update(payload))
+
+
+@app.post("/api/notify/twilio")
+async def twilio_reply(request: Request) -> Response:
+    """Twilio posts replies here when it can reach this server. Only a correctly signed request is accepted."""
+    form = {key: str(value) for key, value in (await request.form()).items()}
+    base = notify.config.get("public_url").rstrip("/")
+    if not base:
+        raise HTTPException(status_code=404, detail="Not set up.")
+    answer = await run_in_threadpool(lambda: notify.sms.webhook(f"{base}/api/notify/twilio", form, request.headers.get("x-twilio-signature", "")))
+    if answer is None:
+        raise HTTPException(status_code=403, detail="Bad signature.")
+    body = f"<Response><Message>{html.escape(answer)}</Message></Response>" if answer else "<Response/>"
+    return Response(content=body, media_type="application/xml")
 
 
 # --- schedules ---------------------------------------------------------------------------------

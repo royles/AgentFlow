@@ -861,3 +861,16 @@ ul.plain { margin: 0.5rem 0 0; padding: 0; list-style: none; display: grid; gap:
 .ask-row small { display: block; color: var(--muted); font-size: 0.75rem; }
 .ask-row.quiet { opacity: 0.7; }
 .approval-panel .radio input[type="radio"] { width: auto; margin-top: 0.2rem; padding: 0; flex: none; }
+
+/* Notifications */
+.channel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; margin-bottom: 1rem; align-items: start; }
+.channel .sub-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.channel .row input { flex: 1; min-width: 8rem; }
+.channel-actions { margin-top: 0.5rem; }
+.switch { display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer; }
+.switch input { width: auto; }
+.notice-warn { margin: 0.25rem 0 0.5rem; padding: 0.45rem 0.7rem; border-radius: var(--radius); background: var(--warn-soft); color: var(--warn); font-size: 0.85rem; }
+button.fold { display: flex; align-items: center; gap: 0.35rem; padding-left: 0; font-weight: 600; color: var(--text); }
+.delivery { display: grid; gap: 1rem; margin-top: 0.75rem; }
+.delivery fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); padding: 0.75rem; }
+.delivery legend { padding: 0 0.4rem; font-weight: 600; font-size: 0.85rem; }

@@ -114,6 +114,15 @@ export const api = {
   listGrants: () => request("/api/approval-grants"),
   revokeGrant: (id) => request(`/api/approval-grants/${id}`, { method: "DELETE" }),
 
+  notifyPrefs: () => request("/api/notify/prefs"),
+  saveChannel: (channel, payload) => request(`/api/notify/prefs/${channel}`, json("PUT", payload)),
+  verifyChannel: (channel) => request(`/api/notify/prefs/${channel}/verify`, { method: "POST" }),
+  confirmChannel: (channel, code) => request(`/api/notify/prefs/${channel}/confirm`, json("POST", { code })),
+  testChannel: (channel) => request(`/api/notify/prefs/${channel}/test`, { method: "POST" }),
+  saveNotifySettings: (payload) => request("/api/notify/settings", json("PUT", payload)),
+  getDelivery: () => request("/api/notify/delivery"),
+  saveDelivery: (payload) => request("/api/notify/delivery", json("PUT", payload)),
+
   quality: (params) => request(`/api/quality${query(params)}`),
 
   listSchedules: (flowId) => request(`/api/schedules${query({ flow_id: flowId })}`),

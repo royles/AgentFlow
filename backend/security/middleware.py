@@ -18,7 +18,7 @@ from backend.security.config import ADMIN_ROUTES, APP
 SESSION_COOKIE = f"{APP.lower()}_session"
 CSRF_COOKIE = f"{APP.lower()}_csrf"
 CSRF_HEADER = "x-csrf-token"
-PUBLIC_API = {"/api/health", "/api/auth/session", "/api/auth/login", "/api/auth/logout"}
+PUBLIC_API = {"/api/health", "/api/auth/session", "/api/auth/login", "/api/auth/logout", "/api/notify/twilio"}
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _CORS_PATHS = re.compile(r"^/(mcp|\.well-known/.*|oauth/(token|register|revoke))$")
 _CORS_HEADERS = [
