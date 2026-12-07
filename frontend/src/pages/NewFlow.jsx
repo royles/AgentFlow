@@ -238,6 +238,21 @@ export default function NewFlow({ welcome = false, onChange }) {
       </div>
       {error ? <p className="banner">{error}</p> : null}
 
+      <section className="scratch-card">
+        <div>
+          <span className="badge">Start here</span>
+          <h2>
+            <Icon name="flow" /> Build from scratch
+          </h2>
+          <p className="muted">
+            Begin with an empty flow: one agent between the request and the answer. Add agents, connections, tools and approval checks in the designer.
+          </p>
+        </div>
+        <button type="button" onClick={() => create({ name: "Untitled flow", spec: BLANK }, "blank")} disabled={Boolean(busy)}>
+          <Icon name="plus" size={14} /> {busy === "blank" ? "Creating…" : "Start empty"}
+        </button>
+      </section>
+
       <section className="panel">
         <h2>
           <Icon name="sparkle" /> Describe it
@@ -292,11 +307,6 @@ export default function NewFlow({ welcome = false, onChange }) {
               {busy === item.id ? <span className="tiny">Creating…</span> : null}
             </button>
           ))}
-          <button type="button" className="template blank" onClick={() => create({ name: "Untitled flow", spec: BLANK }, "blank")} disabled={Boolean(busy)}>
-            <span className="badge">Blank</span>
-            <strong>Start empty</strong>
-            <span className="muted">One agent between the request and the answer. Build up from there.</span>
-          </button>
         </div>
       </section>
 

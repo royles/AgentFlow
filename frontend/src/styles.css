@@ -893,3 +893,9 @@ button.danger { color: var(--danger); }
 .fnode.check-node { border-style: dashed; border-color: var(--warn); background: var(--warn-soft); }
 .fnode.check-node .fnode-head svg { color: var(--warn); }
 .fnode.check-node.selected { border-color: var(--accent); }
+
+/* New flow: build from scratch */
+.scratch-card { display: flex; align-items: center; justify-content: space-between; gap: 1.25rem; flex-wrap: wrap; margin-bottom: 1.25rem; padding: 1.1rem 1.25rem; border: 2px solid var(--accent); border-radius: var(--radius); background: var(--accent-soft); }
+.scratch-card h2 { margin: 0.3rem 0 0.2rem; }
+.scratch-card p { margin: 0; max-width: 40rem; }
+.scratch-card > button { flex: none; padding: 0.7rem 1.2rem; font-size: 0.95rem; }
