@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, approvals, builtin_tools, designer, executor, flow_service, flows, mcp_servers, model_settings, model_test, notify, questions, runs, schedules, security, templates, transfer, versions,
+    accesslog, approvals, builtin_tools, designer, executor, flow_service, flows, mcp_servers, media, model_settings, model_test, notify, questions, runs, schedules, security, templates, transfer, versions,
 )
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
@@ -340,6 +340,12 @@ def get_runs(ids: str = "") -> dict:
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: str) -> dict:
     return _call(lambda: runs.get_run(run_id))
+
+
+@app.get("/api/media/{media_id}")
+def get_media(media_id: str) -> Response:
+    mime, data = _call(lambda: media.get(media_id))
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/api/runs/cancel")

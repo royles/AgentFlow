@@ -215,12 +215,14 @@ export function ago(ms) {
   return new Date(ms).toLocaleDateString()
 }
 
-const INLINE = /(\*\*[^*]+\*\*|`[^`]+`)/g
+const INLINE = /(!\[[^\]]*\]\(media:[\w-]+\)|\*\*[^*]+\*\*|`[^`]+`)/g
 const LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])\s+/
 const HEADING = /^#{1,4}\s+/
 
 function inline(text) {
   return text.split(INLINE).map((part, index) => {
+    const image = part.match(/^!\[([^\]]*)\]\(media:([\w-]+)\)$/)
+    if (image) return <Picture key={index} id={image[2]} alt={image[1]} />
     if (part.length > 4 && part.startsWith("**") && part.endsWith("**")) return <strong key={index}>{part.slice(2, -2)}</strong>
     if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>
     return part
@@ -310,5 +312,30 @@ export function Doing({ step, now: tick }) {
       {item.detail ? <code>{item.detail}</code> : null}
       {item.since ? <small>{lasting(tick - item.since)}</small> : null}
     </span>
+  )
+}
+
+export function Picture({ id, alt = "" }) {
+  const src = `/api/media/${id}`
+  return (
+    <a className="picture" href={src} target="_blank" rel="noreferrer" title="Open full size">
+      <img src={src} alt={alt || "Image returned by a tool"} loading="lazy" />
+    </a>
+  )
+}
+
+export const mediaOf = (steps) => (steps || []).flatMap((step) => (step.tool_calls || []).flatMap((call) => call.media || []))
+
+// Images tools returned that the answer does not already show inline.
+export function Pictures({ run }) {
+  const shown = String(run.output || "")
+  const loose = mediaOf(run.steps).filter((item) => !shown.includes(`media:${item.id}`))
+  if (!loose.length) return null
+  return (
+    <div className="pictures">
+      {loose.map((item) => (
+        <Picture key={item.id} id={item.id} />
+      ))}
+    </div>
   )
 }

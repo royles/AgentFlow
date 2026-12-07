@@ -25,7 +25,7 @@ import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-from backend import db, security
+from backend import db, media, security
 from backend.builtin_tools import Tool
 from backend.errors import BadRequest, NotFound
 
@@ -229,16 +229,13 @@ async def _call(row, name: str, arguments: dict) -> str:
         if closed - started > 5:
             log.warning("slow MCP call %s on %s: open %.1fs, call %.1fs, close %.1fs", name, row["name"],
                         opened - started, called - opened, closed - called)
-    parts = []
-    for block in result.content or []:
-        text = getattr(block, "text", None)
-        parts.append(text if text is not None else f"[{getattr(block, 'type', 'content')}]")
+    parts, files = media.from_blocks(result.content)
     if not parts and result.structured_content is not None:
         parts.append(db.dumps(result.structured_content))
-    text = "\n".join(parts) or "(no content)"
+    text = "\n".join(parts) or ("(an image was returned)" if files else "(no content)")
     if result.is_error:
         text = f"Error: {text}"
-    return text[:MAX_RESULT_CHARS]
+    return media.ToolText(text[:MAX_RESULT_CHARS], files)
 
 
 def call_tool(server_id: str, name: str, arguments: dict) -> str:

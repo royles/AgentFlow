@@ -18,7 +18,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
-from backend import approvals, db, flowspec, judge, mcp_servers, model_settings, models, questions, runslots, security
+from backend import approvals, db, flowspec, judge, mcp_servers, media, model_settings, models, questions, runslots, security
 from backend.builtin_tools import BUILTINS, Tool
 from backend.errors import BadRequest, NotFound
 from backend.settings import max_agent_steps
@@ -756,7 +756,15 @@ def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: d
         elif tool.source in ("flow", "route"):
             result = str(tool.run(arguments, ctx))
         else:
-            result = str(interruptible(ctx, tool.run, arguments, ctx))
+            result = interruptible(ctx, tool.run, arguments, ctx)
+            files = getattr(result, "media", None)
+            result = str(result)
+            if files:
+                record["media"] = media.save(ctx.run_id, step_id, files)
+                if record["media"]:
+                    names = ", ".join(item["id"] for item in record["media"])
+                    result += (f"\n[The user can see {'this image' if len(record['media']) == 1 else 'these images'} in the trace ({names}). "
+                               "To show one inline in your answer, write ![short description](media:ID).]")
         record["error"] = result.startswith("Error:")
     except Cancelled:
         raise

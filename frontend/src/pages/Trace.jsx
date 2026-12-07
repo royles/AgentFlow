@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { ApprovalResult } from "../approvals"
-import { Doing, Icon, JudgementDetail, Status, Text, Verdict, duration, lasting, liveWork, useNow } from "../components"
+import { Doing, Icon, Picture, JudgementDetail, Status, Text, Verdict, duration, lasting, liveWork, useNow } from "../components"
 
 const KIND_LABEL = { collaborator: "consulted", subflow: "sub-flow", checkpoint: "approval check" }
 
@@ -173,6 +173,13 @@ function ToolCall({ call, now }) {
         <span className="call-args">{args.length > 80 ? `${args.slice(0, 80)}…` : args}</span>
         {call.running ? <small className="call-live">running {lasting(now - call.started_at)}</small> : call.duration_ms !== undefined ? <small>{duration(call.duration_ms)}</small> : null}
       </button>
+      {call.media?.length ? (
+        <div className="pictures">
+          {call.media.map((item) => (
+            <Picture key={item.id} id={item.id} />
+          ))}
+        </div>
+      ) : null}
       {open ? (
         <div className="call-body">
           <pre>{JSON.stringify(call.arguments || {}, null, 2)}</pre>

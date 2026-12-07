@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { api } from "../api"
 import { ApprovalList, QuestionList } from "../approvals"
-import { Icon, Status, Text, Verdict, ago, duration, grade, pct, when } from "../components"
+import { Icon, Pictures, Status, Text, Verdict, ago, duration, grade, pct, when } from "../components"
 import { Rating } from "./Chat"
 import Trace from "./Trace"
 
@@ -256,6 +256,7 @@ function RunDetail({ id }) {
             {run.status === "done" ? (
               <div className="answer">
                 <Text text={run.output} />
+                <Pictures run={run} />
               </div>
             ) : (
               <p className="muted">{run.error || "Not finished."}</p>

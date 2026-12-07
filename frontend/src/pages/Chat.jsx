@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { api, paths, peek } from "../api"
 import { ApprovalList, QuestionList } from "../approvals"
 import { acceptedChannels, joinNames, CHANNEL_LABEL } from "../channels"
-import { Doing, Icon, Status, Text, Verdict, ago, duration, liveWork, useNow } from "../components"
+import { Doing, Icon, Pictures, Status, Text, Verdict, ago, duration, liveWork, useNow } from "../components"
 import Trace from "./Trace"
 
 const busy = (run) => run.status === "queued" || run.status === "running" || run.status === "waiting"
@@ -347,6 +347,7 @@ function Turn({ run, active, onTrace, onUpdate }) {
           <div className="answer">
             {run.outcome === "partial" ? <p className="partial-note"><Status status="done" outcome="partial" /> Not everything was done, because an action was rejected or not answered.</p> : null}
             <Text text={run.output} />
+            <Pictures run={run} />
           </div>
         ) : null}
         {run.status === "cancelled" ? (

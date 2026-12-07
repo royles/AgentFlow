@@ -68,6 +68,15 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS runs_flow ON runs(flow_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_conversation ON runs(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_user ON runs(username, created_at);
+CREATE TABLE IF NOT EXISTS media (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    step_id TEXT NOT NULL DEFAULT '',
+    mime TEXT NOT NULL,
+    data BLOB NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_run ON media(run_id);
 CREATE TABLE IF NOT EXISTS steps (
     id TEXT PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,

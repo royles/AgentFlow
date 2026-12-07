@@ -924,3 +924,7 @@ button.danger { color: var(--danger); }
 .assumptions li p { margin: 0; }
 .choices { display: grid; gap: 0.3rem; }
 .choice { display: flex; gap: 0.4rem; align-items: center; }
+.pictures { display: grid; gap: 0.6rem; margin-top: 0.6rem; }
+.picture { display: block; }
+.picture img { display: block; max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); background: #fff; }
+.call .pictures { margin: 0; padding: 0.5rem; }

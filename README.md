@@ -182,6 +182,8 @@ Each flow's **Request** (input) node has four ticks: **UX** (the web app chat), 
 
 Over the API a run returns `pending_questions`; answer with `POST /api/questions/{id}/answer` (`choices`, `text`, or `items`) or the MCP tool `answer_question`.
 
+**Images from tools.** When an MCP tool returns an image (such as a ChartFlow chart), it is kept with the run and shown inline: in the trace under the call, and in Chat and Runs under the answer. The agent is told the image id and can place it in its answer with `![description](media:ID)`. Images are served to the run's owner at `/api/media/{id}`; PNG, JPEG, GIF and WebP up to 8 MB, 24 per run.
+
 **What is happening now.** The trace shows a "Right now" panel for a running run: the model being waited on or the tool call in flight, with a live timer. Running tool calls appear as soon as they start. Finished steps show model and tool time. Slow MCP servers fail after 15 s to connect or 120 s to answer, and are not retried for 60 s.
 
 ## Calling flows
