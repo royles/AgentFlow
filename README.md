@@ -140,6 +140,21 @@ cd frontend && npm run build
 
 Runs and judgements that a restart interrupts are marked failed on the next start, so you can run them again. Use a single application instance per data directory. If you run a second instance on shared data, set `AGENTFLOW_SCHEDULER=off` on it so scheduled flows run once.
 
+## Tools
+
+The **Tools** page is one catalog of everything an agent or a flow can use: built-in tools, your own custom tools, MCP servers and other flows. Open any tool to see what it takes, how it works step by step, its code (built-ins) or definition (custom), the flows that use it, and to try it.
+
+**Custom tools** are definitions, not code, so anyone can make one safely. Choose a kind, declare typed inputs, and use `{input_name}` to place them:
+
+- **Call a web service**: method, address, query, JSON body and secret headers; return the reply or one value from it (`results.0.title`). Inputs can fill the path and query, never the host. Private addresses are refused, redirects are not followed, header values are never shown or exported.
+- **Ask the model**: a fixed task with the inputs filled in, for focused sub-tasks such as classify or summarise.
+- **Calculate**: a formula over number inputs, using the same safe evaluator as the calculator.
+- **Fill in text**: build a message, query or document from the inputs.
+
+The editor explains the tool live and has a **Run a test** bench. Tools are private or shared like flows. A tool used by a flow cannot be deleted.
+
+Agents pick tools in the designer as before (`custom:<id>`). A **Tool step** (the Tool button on the canvas) runs one tool directly, with no model deciding: arguments are text that can use `{{input}}` (the previous step's output), `{{request}}` and `{{input.field}}` for one field of JSON output. If it fails, the run stops and says why. A tool step can be set to ask first. Exports include the custom tools a flow uses (without header values).
+
 ## Approvals
 
 There are two ways to put a person in the loop, both set up in the Designer.
