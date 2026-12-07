@@ -153,6 +153,6 @@ def decide_approval(approval_id: str, decision: str, note: str = "", scope: str 
 def list_peers() -> dict:
     """Other Flow services in this workspace (such as DocFlow, ChartFlow and AgentFlow), what each offers and its MCP URL.
 
-    Empty unless a registry such as Weave has shared them. Use it to point a user at the right service.
+    Empty unless a registry such as WeaveFlow has shared them. Use it to point a user at the right service.
     """
     return flow_service.peers()

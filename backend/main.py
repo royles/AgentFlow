@@ -170,19 +170,19 @@ def health() -> dict:
 
 @app.get("/.well-known/flow-service.json", include_in_schema=False)
 def flow_service_manifest() -> dict:
-    """What this app offers and needs, for hubs such as Weave. Public; no secrets."""
+    """What this app offers and needs, for hubs such as WeaveFlow. Public; no secrets."""
     return flow_service.manifest()
 
 
 @app.get("/api/peers")
 def get_peers() -> dict:
-    """The other Flow services in this workspace, as shared by a registry such as Weave. Names, URLs and capabilities; no secrets."""
+    """The other Flow services in this workspace, as shared by a registry such as WeaveFlow. Names, URLs and capabilities; no secrets."""
     return flow_service.peers()
 
 
 @app.put("/api/peers")
 def put_peers(payload: dict) -> dict:
-    """Replace the list of peers: `{"registry": {"name", "url"}, "peers": [...]}`. Admin only; Weave keeps it up to date."""
+    """Replace the list of peers: `{"registry": {"name", "url"}, "peers": [...]}`. Admin only; WeaveFlow keeps it up to date."""
     return _call(lambda: flow_service.set_peers(payload))
 
 
