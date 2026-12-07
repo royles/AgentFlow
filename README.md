@@ -142,7 +142,12 @@ Runs and judgements that a restart interrupts are marked failed on the next star
 
 ## Approvals
 
-Mark a tool **Ask first** on an agent (Designer, agent panel) and the person running the flow is asked before it runs. Use it sparingly: reading is never gated, and each flow has a budget (**Approvals** in the flow panel, default 3 requests and 15 minutes) so a run cannot be trapped in questions.
+There are two ways to put a person in the loop, both set up in the Designer.
+
+- **Approval check** (toolbar button): a stage you place between steps. The flow pauses there, shows the work from the step before, and the person can accept it, edit it and accept, send it back with a comment (the work is revised and shown again, at most twice) or reject it. A rejected or unanswered check stops that branch; if other branches reach the output they carry on and the answer notes what was left out, otherwise the run ends with a statement of what was prepared and what is still to do.
+- **Ask first** (agent panel, under its tools): the person is asked before a particular tool runs.
+
+Use either sparingly. With Ask first, the person running the flow is asked before the tool runs. Use it sparingly: reading is never gated, and each flow has a budget (**Approvals** in the flow panel, default 3 requests and 15 minutes) so a run cannot be trapped in questions.
 
 | Answer | Effect |
 | --- | --- |

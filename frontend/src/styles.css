@@ -889,3 +889,7 @@ button.fold { display: flex; align-items: center; gap: 0.35rem; padding-left: 0;
 .send.stop { background: var(--text); color: var(--surface); }
 .stopped-note { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0; font-size: 0.82rem; color: var(--muted); }
 button.danger { color: var(--danger); }
+
+.fnode.check-node { border-style: dashed; border-color: var(--warn); background: var(--warn-soft); }
+.fnode.check-node .fnode-head svg { color: var(--warn); }
+.fnode.check-node.selected { border-color: var(--accent); }

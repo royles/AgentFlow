@@ -66,6 +66,8 @@ class Verdict:
 # --- which calls ask -------------------------------------------------------------------------
 
 def needs_approval(node: dict, tool) -> bool:
+    if tool.source == "checkpoint":
+        return True
     asked = (node["data"].get("approval") or {}).get("tools") or []
     if not asked:
         return False
@@ -80,6 +82,8 @@ def impact_of(tool) -> str:
         return "agent"
     if tool.source == "flow":
         return "flow"
+    if tool.source == "checkpoint":
+        return "checkpoint"
     hints = tool.annotations or {}
     if hints.get("destructiveHint"):
         return "destructive"
@@ -113,6 +117,9 @@ def describe(tool, args: dict, node: dict, ctx) -> str:
     """A plain description built from the tool and its arguments, not written by the agent."""
     who = node["data"]["name"]
     title = tool.title or tool.name
+    if tool.source == "checkpoint":
+        ask = node["data"].get("prompt") or "Check the work so far before the flow moves on."
+        return f"{who}: {ask}"
     if tool.source == "agent":
         target = ctx.nodes.get(tool.ref.split(":", 1)[1], {}).get("data", {}).get("name", title)
         return f"{who} wants to ask the agent {target}: {_clip(args.get('request', ''), 300)}"

@@ -9,6 +9,7 @@ export const IMPACT = {
   destructive: { label: "Hard to undo", tone: "danger" },
   flow: { label: "Runs another flow", tone: "warn" },
   agent: { label: "Asks another agent", tone: "" },
+  checkpoint: { label: "Checks the work", tone: "" },
 }
 
 const SCOPES = {

@@ -62,6 +62,23 @@ function AgentNode({ data, selected }) {
   )
 }
 
+function CheckNode({ data, selected }) {
+  return (
+    <div className={`fnode check-node${selected ? " selected" : ""}`}>
+      <Handle id="in" type="target" position={Position.Left} />
+      <div className="fnode-head">
+        <Icon name="shield" size={14} />
+        <strong>{data.name || "Approval check"}</strong>
+      </div>
+      <p className="fnode-role">{data.prompt || "Pauses here for a person to accept, edit, send back or reject the work."}</p>
+      <div className="fnode-tags">
+        <span className="tag ask">waits for you</span>
+      </div>
+      <Handle id="out" type="source" position={Position.Right} />
+    </div>
+  )
+}
+
 function InputNode({ data, selected }) {
   return (
     <div className={`fnode io${selected ? " selected" : ""}`}>
@@ -89,9 +106,9 @@ function OutputNode({ data, selected }) {
 }
 
 // React Flow styles its own "input" and "output" node types, so the canvas uses its own names.
-const NODE_TYPES = { agent: AgentNode, start: InputNode, finish: OutputNode }
-const TO_VIEW = { agent: "agent", input: "start", output: "finish" }
-const TO_SPEC = { agent: "agent", start: "input", finish: "output" }
+const NODE_TYPES = { agent: AgentNode, approval: CheckNode, start: InputNode, finish: OutputNode }
+const TO_VIEW = { agent: "agent", approval: "approval", input: "start", output: "finish" }
+const TO_SPEC = { agent: "agent", approval: "approval", start: "input", finish: "output" }
 
 function toolLabel(ref) {
   if (ref.startsWith("mcp:")) return ref.slice(4)
@@ -105,7 +122,7 @@ function toView(spec, editable) {
     type: TO_VIEW[node.type],
     position: node.position,
     data: node.type === "agent" ? { ...AGENT_DEFAULTS, ...node.data } : node.data,
-    deletable: editable && node.type === "agent",
+    deletable: editable && (node.type === "agent" || node.type === "approval"),
   }))
   const edges = spec.edges.map((edge) => flowEdge(edge))
   return { nodes, edges }
@@ -424,6 +441,20 @@ function DesignerInner({ id, admin, onChange }) {
     setTimeout(() => fitView({ padding: 0.2, duration: 300 }), 50)
   }
 
+  function addCheck() {
+    const box = canvas.current?.getBoundingClientRect()
+    const centre = box ? screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) : { x: 0, y: 0 }
+    const taken = new Set(nodes.map((node) => node.id))
+    let n = nodes.filter((node) => node.type === "approval").length + 1
+    while (taken.has(`check_${n}`)) n += 1
+    const spot = { x: centre.x - 110, y: centre.y - 40 }
+    const crowded = () => nodes.some((other) => Math.abs(other.position.x - spot.x) < 240 && Math.abs(other.position.y - spot.y) < 110)
+    for (let tries = 0; tries < 20 && crowded(); tries += 1) spot.y += 130
+    const node = { id: `check_${n}`, type: "approval", position: spot, data: { name: n > 1 ? `Approval check ${n}` : "Approval check", prompt: "" }, deletable: true, selected: true }
+    setNodes((current) => [...current.map((item) => ({ ...item, selected: false })), node])
+    setTimeout(() => fitView({ padding: 0.2, duration: 300 }), 50)
+  }
+
   function patchNode(nodeId, changes) {
     setNodes((current) => current.map((node) => (node.id === nodeId ? { ...node, data: { ...node.data, ...changes } } : node)))
   }
@@ -606,7 +637,7 @@ function DesignerInner({ id, admin, onChange }) {
           >
             <Background gap={20} />
             <Controls showInteractive={false} />
-            <MiniMap pannable zoomable nodeColor={(node) => (node.type === "agent" ? "#818cf8" : "#a1a1aa")} />
+            <MiniMap pannable zoomable nodeColor={(node) => (node.type === "agent" ? "#818cf8" : node.type === "approval" ? "#f59e0b" : "#a1a1aa")} />
             {editing ? (
               <Panel position="top-left" className="palette">
                 <button type="button" className="secondary small" onClick={() => addAgent()}>
@@ -621,6 +652,14 @@ function DesignerInner({ id, admin, onChange }) {
                   onClick={() => addAgent({ name: "Reviewed writer", gate: { enabled: true, threshold: 0.8, max_retries: 2 } })}
                 >
                   <Icon name="scale" size={13} /> Gated agent
+                </button>
+                <button
+                  type="button"
+                  className="secondary small"
+                  onClick={addCheck}
+                  title="A stage where the flow pauses and a person checks the work before it moves on"
+                >
+                  <Icon name="shield" size={13} /> Approval check
                 </button>
                 <button type="button" className="ghost small" onClick={tidy} title="Arrange the nodes left to right">
                   <Icon name="layout" size={13} /> Tidy
@@ -662,7 +701,33 @@ function DesignerInner({ id, admin, onChange }) {
                 }}
               />
             ) : null}
-            {selectedNode && selectedNode.type !== "agent" ? (
+            {selectedNode?.type === "approval" ? (
+              <section>
+                <h2>Approval check</h2>
+                <p className="hint">
+                  The flow pauses here and shows the work from the step before. The person running it can accept it, edit it and accept, send it back with a comment, or reject it.
+                  If it is rejected or no one answers, this branch stops and the run says what is left to do. Use it sparingly, where a mistake would be costly.
+                </p>
+                <Field label="Name">
+                  <input value={selectedNode.data.name || ""} onChange={(event) => patchNode(selectedNode.id, { name: event.target.value })} maxLength={60} />
+                </Field>
+                <Field label="What should they check?" hint="Shown with the request, for example: Is the tone right for a customer?">
+                  <textarea rows={3} value={selectedNode.data.prompt || ""} onChange={(event) => patchNode(selectedNode.id, { prompt: event.target.value })} maxLength={500} />
+                </Field>
+                <p className="hint">How they are told (browser, email, Slack, text) is set on the Notifications page. Limits on how often a run asks are in the flow's Approvals settings.</p>
+                <button
+                  type="button"
+                  className="secondary danger"
+                  onClick={() => {
+                    setNodes((current) => current.filter((node) => node.id !== selectedNode.id))
+                    setEdges((current) => current.filter((edge) => edge.source !== selectedNode.id && edge.target !== selectedNode.id))
+                  }}
+                >
+                  Remove this check
+                </button>
+              </section>
+            ) : null}
+            {selectedNode && selectedNode.type !== "agent" && selectedNode.type !== "approval" ? (
               <section>
                 <h2>{selectedNode.type === "start" ? "Input" : "Output"}</h2>
                 <p className="hint">
@@ -1051,12 +1116,23 @@ function AskFirst({ data, others, catalog, flowTools, onChange }) {
     const other = others.find((item) => item.id === id)
     if (other) rows.push({ ref: `agent:${id}`, label: `Ask ${other.data.name}`, hint: "Hands work to another agent" })
   }
-  if (rows.length === 0) return null
+  if (rows.length === 0) {
+    return (
+      <>
+        <h3>Ask first</h3>
+        <p className="hint">
+          Add tools or collaborators above, then choose which of them ask a person before they run. To check this agent's finished work instead, add an Approval check after it from the canvas toolbar.
+        </p>
+      </>
+    )
+  }
   const flip = (ref) => onChange({ approval: { tools: asked.includes(ref) ? asked.filter((item) => item !== ref) : [...asked, ref] } })
   return (
     <>
       <h3>Ask first</h3>
-      <p className="hint">Before one of these runs, you are asked to accept, review or reject it. Use it sparingly, for actions that matter.</p>
+      <p className="hint">
+        Before one of these runs, you are asked to accept, review or reject it. Use it sparingly, for actions that matter. To check this agent's finished work instead, add an Approval check after it.
+      </p>
       <div className="ask-rows">
         {rows.map((row) => (
           <label key={row.ref} className={`check ask-row${row.quiet ? " quiet" : ""}`}>

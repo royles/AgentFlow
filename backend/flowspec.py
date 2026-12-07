@@ -29,7 +29,7 @@ from backend.errors import BadRequest
 MAX_NODES = 40
 NODE_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 TOOL_REF = re.compile(r"^(mcp:[A-Za-z0-9_]{1,40}(/[^\s]{1,128})?|flow:[A-Za-z0-9_]{1,40})$")
-NODE_TYPES = ("input", "agent", "output")
+NODE_TYPES = ("input", "agent", "approval", "output")
 
 AGENT_DEFAULTS = {
     "name": "Agent",
@@ -44,6 +44,9 @@ AGENT_DEFAULTS = {
     "gate": {"enabled": False, "threshold": 0.7, "max_retries": 1},
     "approval": {"tools": []},
 }
+
+# A stage where the flow pauses and a person looks at the work so far before it moves on.
+CHECK_DEFAULTS = {"name": "Approval check", "prompt": ""}
 
 # Asking a person is rare by design: nothing asks unless a tool is ticked, and a run asks at most this often.
 APPROVAL_DEFAULTS = {"max_requests": 3, "timeout_minutes": 15}
@@ -100,6 +103,11 @@ def _agent(data: dict, node_id: str) -> dict:
     return clean
 
 
+def _check(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    return {"name": _text(raw.get("name"), 60) or CHECK_DEFAULTS["name"], "prompt": _text(raw.get("prompt"), 500)}
+
+
 def policy(raw) -> dict:
     """How often a run may ask a person, and how long it waits for an answer."""
     raw = raw if isinstance(raw, dict) else {}
@@ -130,12 +138,14 @@ def normalise(spec) -> dict:
         if node_id in ids:
             raise BadRequest(f"Two nodes have the id {node_id!r}.")
         if kind not in NODE_TYPES:
-            raise BadRequest(f"Node {node_id!r} has type {kind!r}; use input, agent or output.")
+            raise BadRequest(f"Node {node_id!r} has type {kind!r}; use input, agent, approval or output.")
         ids.add(node_id)
         position = raw.get("position") if isinstance(raw.get("position"), dict) else {}
         node = {"id": node_id, "type": kind, "position": {"x": _number(position.get("x"), 0, -1e5, 1e5), "y": _number(position.get("y"), 0, -1e5, 1e5)}}
         if kind == "agent":
             node["data"] = _agent(raw.get("data"), node_id)
+        elif kind == "approval":
+            node["data"] = _check(raw.get("data"))
         else:
             data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
             node["data"] = {"label": _text(data.get("label"), 60) or ("Request" if kind == "input" else "Answer")}
@@ -194,6 +204,11 @@ def normalise(spec) -> dict:
                 raise BadRequest(f"{data['name']} is a router, so it needs at least two outgoing connections.")
             if any(not label for label in labels) or len(set(label.lower() for label in labels)) != len(labels):
                 raise BadRequest(f"{data['name']} is a router: give each outgoing connection a different label, such as billing or technical.")
+
+    for check in (node for node in nodes if node["type"] == "approval"):
+        name = check["data"]["name"]
+        if not incoming[check["id"]] or not outgoing[check["id"]]:
+            raise BadRequest(f"{name} sits between steps: connect something into it and connect it onward.")
 
     if not _reaches(inputs[0]["id"], outputs[0]["id"], edges):
         raise BadRequest("The input does not lead to the output. Connect the agents in between.")

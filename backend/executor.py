@@ -240,6 +240,7 @@ def _walk(ctx: RunContext) -> str:
     routes: dict[str, str] = {}
     pending = [node_id for node_id in flowspec.order(spec) if node_id in wired and node_id != start]
     running: dict[Future, str] = {}
+    blocked: list[dict] = []
 
     def active(edge: dict) -> bool:
         if state.get(edge["source"]) != "done":
@@ -266,7 +267,8 @@ def _walk(ctx: RunContext) -> str:
                     continue
                 inputs = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
                 context = contextvars.copy_context()
-                running[branch_pool.submit(context.run, run_agent, ctx, ctx.nodes[node_id], inputs)] = node_id
+                work = run_checkpoint if ctx.nodes[node_id]["type"] == "approval" else run_agent
+                running[branch_pool.submit(context.run, work, ctx, ctx.nodes[node_id], inputs)] = node_id
             if not running:
                 if pending and not any(
                     all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]) for node_id in pending
@@ -277,13 +279,96 @@ def _walk(ctx: RunContext) -> str:
             for future in done:
                 node_id = running.pop(future)
                 result = future.result()  # an agent failure fails the run
+                if result.get("blocked"):
+                    blocked.append({"node": ctx.nodes[node_id], "reason": result["blocked"], "text": result["output"]})
+                    state[node_id] = "skipped"
+                    continue
                 outputs[node_id] = result["output"]
                 state[node_id] = "done"
                 if result.get("route"):
                     routes[node_id] = result["route"]
     if state.get(finish) != "done":
+        if blocked:
+            return _stopped_statement(ctx, blocked, state)
         raise BadRequest("The flow finished without reaching its output.")
+    if blocked:
+        return outputs[finish] + "\n\n" + _left_out(blocked)
     return outputs[finish]
+
+
+def _left_out(blocked: list[dict]) -> str:
+    return "Note: " + "; ".join(f"\"{item['node']['data']['name']}\" was not approved ({item['reason']}), so that branch was left out" for item in blocked) + "."
+
+
+def _stopped_statement(ctx: RunContext, blocked: list[dict], state: dict) -> str:
+    """The run could not get past an approval check: say so plainly, what was prepared, and what is still to do."""
+    lines = []
+    for item in blocked:
+        lines.append(f"Stopped at \"{item['node']['data']['name']}\": {item['reason']}. Nothing after that point was done.")
+    left = [node["data"]["name"] for node in ctx.spec["nodes"] if node["type"] == "agent" and state.get(node["id"]) == "skipped"]
+    work = "\n\n".join(item["text"] for item in blocked if item["text"].strip())
+    if work:
+        lines.append("What was prepared (not approved, so not used):\n" + work)
+    lines.append("Still to do: " + (", ".join(left) + ", then " if left else "") + "deliver the final answer. Run it again, or answer the approval request, to carry on.")
+    return "\n\n".join(lines)
+
+
+# --- an approval check --------------------------------------------------------------------------
+
+REVIEW_SYSTEM = (
+    "You revise a piece of work after a person reviewed it. Apply their comment and keep everything else. "
+    "Reply with the full revised work only, with no preamble."
+)
+
+
+def _checkpoint_tool(node: dict) -> Tool:
+    return Tool(
+        ref=f"checkpoint:{node['id']}", name="approval_check", source="checkpoint", title=node["data"]["name"],
+        description="A person checks the work before the flow continues.", parameters={}, run=lambda args, ctx: "",
+    )
+
+
+def run_checkpoint(ctx: RunContext, node: dict, inputs: list[tuple[dict, str]]) -> dict:
+    """Pause the flow at an approval check. Accept (optionally with edits) passes the work on; review revises it and asks again;
+    reject or no answer stops this branch, and the run says what is left to do."""
+    text = inputs[0][1] if len(inputs) == 1 else "\n\n".join(f"## {source['data'].get('name', source['id'])}\n\n{part}" for source, part in inputs)
+    tool = _checkpoint_tool(node)
+    step_id = _insert_step(ctx, node, "checkpoint", 1, "", text)
+    try:
+        for _ in range(approvals.MAX_REVISIONS + 1):
+            ctx.check()
+            call = {"id": "check", "name": tool.name, "arguments": {"output": text}}
+            verdict = approvals.gate(ctx, node, step_id, {tool.name: tool}, [call])["check"]
+            if verdict.proceed:
+                passed = str(verdict.arguments.get("output", text))
+                _finish_step(step_id, status="done", output=passed, tool_calls=[{"id": "check", "name": tool.name, "arguments": {}, "source": "checkpoint",
+                             "error": False, "result": "Approved.", "approval": verdict.record}])
+                return {"output": passed, "tool_calls": [], "tokens": [0, 0]}
+            if verdict.record.get("status") == "revised":
+                text = _revise(ctx, text, verdict.record.get("note", ""))
+                continue
+            reason = {"rejected": "rejected", "expired": "nobody answered in time"}.get(verdict.record.get("status"), "no more approval requests were allowed in this run")
+            if verdict.record.get("status") == "rejected" and verdict.record.get("note"):
+                reason = f"rejected: {verdict.record['note']}"
+            _finish_step(step_id, status="done", output="", tool_calls=[{"id": "check", "name": tool.name, "arguments": {}, "source": "checkpoint",
+                         "error": False, "result": f"Not approved: {reason}.", "approval": verdict.record, "rejected": True}])
+            return {"output": text, "tool_calls": [], "tokens": [0, 0], "blocked": reason}
+        raise BadRequest("The work was sent back too many times.")
+    except Cancelled:
+        _finish_step(step_id, status="cancelled", error="Cancelled.")
+        raise
+    except Exception as exc:
+        if not isinstance(exc, BadRequest):
+            log.exception("Approval check %s failed", node["id"])
+        _finish_step(step_id, status="failed", error=str(exc)[:2000])
+        raise
+
+
+def _revise(ctx: RunContext, text: str, comment: str) -> str:
+    prompt = f"<original_request>\n{ctx.request}\n</original_request>\n\n<work>\n{text}\n</work>\n\n<reviewer_comment>\n{comment}\n</reviewer_comment>"
+    reply = interruptible(ctx, models.chat, ctx.cfg, REVIEW_SYSTEM, [{"role": "user", "content": prompt}], [], options={"temperature": 0.2})
+    ctx.add_tokens(reply["usage"])
+    return reply["text"].strip() or text
 
 
 # --- one agent ---------------------------------------------------------------------------------
@@ -323,7 +408,7 @@ def _prompt(ctx: RunContext, inputs: list[tuple[dict, str]], task: str) -> str:
     for source, text in inputs:
         if source["type"] == "input":
             continue
-        parts.append(f'<work_from agent="{source["data"]["name"]}" role="{source["data"]["role"]}">\n{text}\n</work_from>')
+        parts.append(f'<work_from agent="{source["data"]["name"]}" role="{source["data"].get("role", "")}">\n{text}\n</work_from>')
     parts.append(task)
     return "\n\n".join(parts)
 
@@ -400,7 +485,7 @@ def _insert_step(ctx: RunContext, node: dict, kind: str, attempt: int, parent_id
         conn.execute(
             "INSERT INTO steps (id, run_id, node_id, parent_id, name, kind, attempt, status, input, model, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
             (step_id, ctx.run_id, node["id"], parent_id, node["data"]["name"], kind, attempt, prompt,
-             models.model_name(ctx.cfg, "llm", node["data"]["model"]), db.now_ms()),
+             models.model_name(ctx.cfg, "llm", node["data"].get("model", "")), db.now_ms()),
         )
     return step_id
 
