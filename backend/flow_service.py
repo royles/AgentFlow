@@ -23,7 +23,6 @@ import urllib.request
 from backend import security
 from backend.errors import BadRequest
 from backend.settings import data_dir
-from backend.settings import allow_private_urls
 
 log = logging.getLogger("agentflow")
 
@@ -53,7 +52,6 @@ def manifest() -> dict:
             {"kind": "flow", "label": "Flows", "list": "GET /api/flows", "key": "flows"},
         ],
         "flows": {"create": "POST /api/flows", "get": "GET /api/flows/{id}", "delete": "DELETE /api/flows/{id}", "tool_ref": "mcp:{server_id}"},
-        "constraints": {"private_mcp_urls": allow_private_urls()},
         "auth": security.enabled(),
     }
 
