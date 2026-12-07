@@ -71,7 +71,7 @@ class ManifestTests(unittest.TestCase):
 
 class PeerTests(unittest.TestCase):
     def test_peers_are_kept_and_cleaned(self):
-        record = flow_service.set_peers({"registry": {"name": "IntelligentFlow", "url": "https://hub.example.com"}, "peers": [
+        record = flow_service.set_peers({"registry": {"name": "Weave", "url": "https://hub.example.com"}, "peers": [
             {"name": "ChartFlow", "kind": "chartflow", "url": "https://chartflow.example.com", "mcp_url": "https://chartflow.example.com/mcp",
              "provides": ["chart.render", 7], "token": "never kept"},
             {"name": "No URL", "url": "javascript:alert(1)"},
@@ -81,7 +81,7 @@ class PeerTests(unittest.TestCase):
         self.assertEqual(record["peers"][0]["provides"], ["chart.render"])
         self.assertNotIn("token", record["peers"][0])
         self.assertEqual(flow_service.peers()["peers"], record["peers"])
-        self.assertEqual(flow_service.peers()["registry"]["name"], "IntelligentFlow")
+        self.assertEqual(flow_service.peers()["registry"]["name"], "Weave")
         flow_service.set_peers({"registry": None, "peers": []})
         self.assertEqual(flow_service.peers()["peers"], [])
 

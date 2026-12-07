@@ -100,12 +100,12 @@ environment_variables:
   AGENTFLOW_HUB_URL:
     default: ""
     description: >
-      Optional URL of a registry such as IntelligentFlow. With AGENTFLOW_HUB_KEY and
+      Optional URL of a registry such as Weave. With AGENTFLOW_HUB_KEY and
       AGENTFLOW_PUBLIC_URL set, the app announces itself there at startup.
     required: false
   AGENTFLOW_HUB_KEY:
     default: ""
-    description: The registry's announce key (INTELLIGENTFLOW_ANNOUNCE_KEY on the hub).
+    description: The registry's announce key (WEAVE_ANNOUNCE_KEY on the hub).
     required: false
 
 runtimes:

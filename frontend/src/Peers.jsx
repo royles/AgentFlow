@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { api } from "./api"
 
-// The other Flow services a registry such as IntelligentFlow told this app about. Hidden when there are none.
+// The other Flow services a registry such as Weave told this app about. Hidden when there are none.
 export default function Peers() {
   const [data, setData] = useState(null)
 

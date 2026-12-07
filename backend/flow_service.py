@@ -2,7 +2,7 @@
 
 `/.well-known/flow-service.json` (spec `flow-service/1`) lists what this app offers
 over MCP, what it needs and the REST routes that configure it. It is public and holds
-no secrets, so a hub such as IntelligentFlow can discover the app without a token.
+no secrets, so a hub such as Weave can discover the app without a token.
 
 With `AGENTFLOW_HUB_URL`, `AGENTFLOW_HUB_KEY` and `AGENTFLOW_PUBLIC_URL` set, the app
 announces its public URL to the hub once at startup, so it appears there by itself.
