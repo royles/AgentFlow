@@ -119,7 +119,9 @@ def interruptible(ctx: RunContext, call, *args, **kwargs):
     ctx.check()
     box: dict = {}
     finished = threading.Event()
+    stop = threading.Event()
     context = contextvars.copy_context()
+    context.run(models.abandoned.set, stop)
 
     def work() -> None:
         try:
@@ -130,8 +132,12 @@ def interruptible(ctx: RunContext, call, *args, **kwargs):
             finished.set()
 
     threading.Thread(target=work, daemon=True, name="interruptible").start()
-    while not finished.wait(CANCEL_POLL_SECONDS):
-        ctx.check()
+    try:
+        while not finished.wait(CANCEL_POLL_SECONDS):
+            ctx.check()
+    except BaseException:
+        stop.set()
+        raise
     if "error" in box:
         raise box["error"]
     return box["value"]

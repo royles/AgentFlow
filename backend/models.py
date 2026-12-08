@@ -10,10 +10,62 @@ Messages use one provider-neutral shape, converted by each provider module:
 Tools are {"name", "description", "parameters": JSON Schema}.
 """
 
+import contextvars
 import json
+import threading
 
 from backend import bedrock, model_settings, openai_compat
 from backend.errors import BadRequest
+from backend.settings import model_concurrency
+
+# Set by a caller that may stop waiting for this call, such as a run being stopped; a call still queued for the model then gives up.
+abandoned: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar("model_call_abandoned", default=None)
+
+_gates: dict[tuple, threading.BoundedSemaphore] = {}
+_gates_lock = threading.Lock()
+_in_use: dict[tuple, int] = {}
+
+
+class Abandoned(Exception):
+    """The caller stopped waiting before a turn with the model became free."""
+
+
+def _endpoint(cfg: dict, role: str, provider: str, model: str) -> tuple:
+    """Providers set their quotas per model and account, so calls are counted per model at each endpoint."""
+    if provider == "bedrock":
+        return provider, model_settings.effective_region(cfg, role), model
+    return provider, model_settings.openai_base_url(cfg, role) or openai_compat.DEFAULT_BASE_URL, model
+
+
+def _gate(key: tuple) -> threading.BoundedSemaphore | None:
+    limit = model_concurrency()
+    if not limit:
+        return None
+    with _gates_lock:
+        if key not in _gates:
+            _gates[key] = threading.BoundedSemaphore(limit)
+        return _gates[key]
+
+
+def _acquire(gate: threading.BoundedSemaphore, key: tuple) -> None:
+    stop = abandoned.get()
+    while not gate.acquire(timeout=0.2):
+        if stop is not None and stop.is_set():
+            raise Abandoned("The caller stopped waiting for a turn with the model.")
+    with _gates_lock:
+        _in_use[key] = _in_use.get(key, 0) + 1
+
+
+def _release(gate: threading.BoundedSemaphore, key: tuple) -> None:
+    with _gates_lock:
+        _in_use[key] = max(0, _in_use.get(key, 0) - 1)
+    gate.release()
+
+
+def usage() -> list[dict]:
+    """Model calls in flight per endpoint, against the limit."""
+    with _gates_lock:
+        return [{"provider": key[0], "endpoint": key[1], "model": key[2], "in_flight": _in_use.get(key, 0), "limit": model_concurrency()} for key in _gates]
 
 
 def resolve(cfg: dict, role: str) -> str:
@@ -35,10 +87,18 @@ def chat(cfg: dict, system: str, messages: list[dict], tools: list[dict] | None 
     role = resolve(cfg, role)
     section = cfg[role]
     chosen = model or section["model"]
-    if section["provider"] == "bedrock":
-        return bedrock.chat(model_settings.bedrock_credentials(cfg, role), chosen, system, messages, tools or [], options or {})
-    if section["provider"] == "openai":
-        return openai_compat.chat(model_settings.openai_credentials(cfg, role), chosen, system, messages, tools or [], options or {})
+    if section["provider"] in ("bedrock", "openai"):
+        key = _endpoint(cfg, role, section["provider"], chosen)
+        gate = _gate(key)
+        if gate is not None:
+            _acquire(gate, key)
+        try:
+            if section["provider"] == "bedrock":
+                return bedrock.chat(model_settings.bedrock_credentials(cfg, role), chosen, system, messages, tools or [], options or {})
+            return openai_compat.chat(model_settings.openai_credentials(cfg, role), chosen, system, messages, tools or [], options or {})
+        finally:
+            if gate is not None:
+                _release(gate, key)
     raise BadRequest("No agent model is configured. Set one on the Models page." if role == "llm" else "No judge model is configured.")
 
 

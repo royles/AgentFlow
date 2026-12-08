@@ -5,6 +5,7 @@ Azure OpenAI's v1 endpoint, vLLM, Ollama, or Cloudera AI Inference.
 """
 
 import json
+import threading
 
 from openai import OpenAI, OpenAIError
 
@@ -13,8 +14,19 @@ from backend.errors import BadRequest
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 
+_clients: dict[tuple, OpenAI] = {}
+_clients_lock = threading.Lock()
+
+
 def _client(creds: dict) -> OpenAI:
-    return OpenAI(api_key=creds["api_key"], base_url=creds["base_url"], timeout=120, max_retries=4)
+    """One client per endpoint and key, shared by every run, so calls reuse open connections instead of a new TLS handshake each time."""
+    key = (creds["base_url"], creds["api_key"])
+    with _clients_lock:
+        if key not in _clients:
+            if len(_clients) >= 16:
+                _clients.clear()
+            _clients[key] = OpenAI(api_key=creds["api_key"], base_url=creds["base_url"], timeout=120, max_retries=4)
+        return _clients[key]
 
 
 def _messages(system: str, messages: list[dict]) -> list[dict]:
