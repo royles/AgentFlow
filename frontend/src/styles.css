@@ -574,6 +574,11 @@ button.secondary.on { background: var(--accent-soft); border-color: var(--accent
 .panel.flush table.grid { margin: 0; }
 .panel.flush table.grid th:first-child, .panel.flush table.grid td:first-child { padding-left: 1rem; }
 .panel-title { padding: 1rem 1rem 0; }
+.live-runs { margin-bottom: 1rem; }
+.live-head { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.8rem 1rem; }
+.live-runs table.grid { border-top: 1px solid var(--border); }
+.live-dot { display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.45rem; border-radius: 50%; background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+.live-more { padding: 0.5rem 1rem; margin: 0; }
 table.grid td.clip { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 table.grid tr.clickable { cursor: pointer; }
 table.grid tr.clickable:hover td { background: var(--sunken); }

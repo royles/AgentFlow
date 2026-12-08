@@ -362,6 +362,11 @@ def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: st
     return _call(lambda: runs.list_runs(flow_id, status, source, verdict, limit, offset))
 
 
+@app.get("/api/runs/live")
+def live_runs() -> dict:
+    return _call(runs.live)
+
+
 @app.get("/api/runs/batch")
 def get_runs(ids: str = "") -> dict:
     return _call(lambda: {"runs": runs.get_runs(ids.split(","))})

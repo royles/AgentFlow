@@ -112,6 +112,47 @@ def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: st
     return {"runs": items, "total": total}
 
 
+LIVE = ("queued", "running", "waiting")
+LIVE_LIMIT = 100
+
+
+def live() -> dict:
+    """Runs still going, oldest first, with the steps in progress and what each waiting run waits for. Runs a sub-flow
+    starts are shown as part of the run that started them."""
+    where, params = _mine_sql()
+    marks = ", ".join("?" * len(LIVE))
+    with db.connection() as conn:
+        counts = dict.fromkeys(LIVE, 0)
+        for row in conn.execute(f"SELECT status, COUNT(*) FROM runs WHERE source != 'flow' AND status IN ({marks}) AND {where} GROUP BY status", (*LIVE, *params)):
+            counts[row[0]] = row[1]
+        rows = conn.execute(
+            f"SELECT id, flow_id, flow_name, input, status, source, username, created_at, started_at, tokens_in, tokens_out "
+            f"FROM runs WHERE source != 'flow' AND status IN ({marks}) AND {where} ORDER BY created_at LIMIT ?", (*LIVE, *params, LIVE_LIMIT)
+        ).fetchall()
+        ids = [row["id"] for row in rows]
+        doing: dict[str, list] = {}
+        if ids:
+            id_marks = ", ".join("?" * len(ids))
+            for step in conn.execute(
+                f"SELECT run_id, name, kind, started_at FROM steps WHERE status = 'running' AND run_id IN ({id_marks}) ORDER BY started_at", ids
+            ):
+                doing.setdefault(step["run_id"], []).append({"name": step["name"], "kind": step["kind"], "started_at": step["started_at"]})
+    waiting_ids = [row["id"] for row in rows if row["status"] == "waiting"]
+    pending, asked = approvals.pending_by_run(waiting_ids), questions.pending_by_run(waiting_ids)
+    position, items = 0, []
+    for row in rows:
+        item = dict(row)
+        if row["status"] == "queued":
+            position += 1
+            item["position"] = position
+        item["input"] = item["input"][:300]
+        item["steps"] = doing.get(row["id"], [])
+        item["approvals"] = len(pending.get(row["id"]) or [])
+        item["questions"] = len(asked.get(row["id"]) or [])
+        items.append(item)
+    return {"runs": items, "counts": counts, "total": sum(counts.values()), "now": db.now_ms()}
+
+
 def start(flow_ref: str, payload: dict, source: str) -> dict:
     """Start a run. With wait, block until it finishes (up to `timeout` seconds) and return it."""
     flow = flows.get_flow(flow_ref)

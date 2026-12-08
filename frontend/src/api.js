@@ -99,6 +99,7 @@ export const api = {
 
   startRun: (flowId, payload) => request(`/api/flows/${encodeURIComponent(flowId)}/runs`, json("POST", { source: "ui", ...payload })),
   listRuns: (params) => request(`/api/runs${query(params)}`),
+  liveRuns: () => request("/api/runs/live"),
   getRun: (id) => request(`/api/runs/${id}`),
   getRuns: (ids, signal) => request(`/api/runs/batch${query({ ids: ids.join(",") })}`, { signal }),
   cancelRun: (id) => request(`/api/runs/${id}/cancel`, { method: "POST" }),

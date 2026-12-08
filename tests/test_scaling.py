@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest import mock
 
-from backend import models, runslots
+from backend import db, models, runslots
 from tests.helpers import shared_app_server
 from tests.test_agentflow import login, make_user
 
@@ -102,6 +102,51 @@ class CapacityTests(unittest.TestCase):
         finally:
             admin.close()
             chris.close()
+
+
+class LiveRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = shared_app_server()
+        make_user("boss", ["admin", "ux", "api", "mcp"])
+        make_user("chris", ["ux", "api", "mcp"])
+
+    def _run(self, conn, username, status, source="ui"):
+        run_id = db.new_id("run")
+        conn.execute(
+            "INSERT INTO runs (id, flow_id, flow_name, spec, input, status, source, username, created_at, started_at) VALUES (?, 'f_live', 'Live', '{}', 'hello', ?, ?, ?, ?, ?)",
+            (run_id, status, source, username, db.now_ms(), db.now_ms() if status != "queued" else None),
+        )
+        return run_id
+
+    def test_lists_runs_still_going_with_what_they_are_doing(self):
+        with db.connection() as conn:
+            queued = self._run(conn, "chris", "queued")
+            running = self._run(conn, "boss", "running")
+            child = self._run(conn, "chris", "running", source="flow")
+            finished = self._run(conn, "chris", "done")
+            conn.execute(
+                "INSERT INTO steps (id, run_id, node_id, name, kind, status, started_at) VALUES (?, ?, 'a', 'Researcher', 'agent', 'running', ?)",
+                (db.new_id("step"), running, db.now_ms()),
+            )
+        admin, chris = login(self.app.url, "boss"), login(self.app.url, "chris")
+        try:
+            body = admin.get("/api/runs/live").json()
+            seen = {run["id"]: run for run in body["runs"]}
+            self.assertIn(queued, seen)
+            self.assertEqual(seen[running]["steps"][0]["name"], "Researcher")
+            self.assertNotIn(child, seen)
+            self.assertNotIn(finished, seen)
+            self.assertGreaterEqual(seen[queued]["position"], 1)
+            self.assertGreaterEqual(body["counts"]["running"], 1)
+            mine = {run["id"] for run in chris.get("/api/runs/live").json()["runs"]}
+            self.assertIn(queued, mine)
+            self.assertNotIn(running, mine)
+        finally:
+            admin.close()
+            chris.close()
+            with db.connection() as conn:
+                conn.execute("UPDATE runs SET status = 'cancelled' WHERE id IN (?, ?, ?)", (queued, running, child))
 
 
 if __name__ == "__main__":

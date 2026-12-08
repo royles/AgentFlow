@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { api } from "../api"
 import { ApprovalList, QuestionList } from "../approvals"
-import { Icon, Pictures, Status, Text, Verdict, ago, duration, grade, pct, when } from "../components"
+import { Icon, Pictures, Status, Text, Verdict, ago, duration, grade, lasting, pct, useNow, when } from "../components"
 import { Rating } from "./Chat"
 import Trace from "./Trace"
 
@@ -105,6 +105,7 @@ function RunList({ flows, params }) {
         </button>
       </div>
       {error ? <p className="banner">{error}</p> : null}
+      <LiveRuns onChange={load} />
       <div className="panel flush">
         <table className="grid runs">
           <thead>
@@ -172,6 +173,114 @@ function RunList({ flows, params }) {
         </div>
       ) : null}
     </main>
+  )
+}
+
+function doing(run) {
+  if (run.status === "queued") return `In the queue, #${run.position}`
+  if (run.status === "waiting") {
+    const parts = []
+    if (run.approvals) parts.push(`${run.approvals} approval${run.approvals === 1 ? "" : "s"}`)
+    if (run.questions) parts.push(`${run.questions} question${run.questions === 1 ? "" : "s"}`)
+    return parts.length ? `Waiting for ${parts.join(" and ")}` : "Waiting for a person"
+  }
+  return run.steps.length ? run.steps.map((step) => step.name || step.kind).join(", ") : "Starting"
+}
+
+// Polls whether or not anything is live, so a run started elsewhere (API, MCP, a schedule) shows up here too.
+function LiveRuns({ onChange }) {
+  const [reply, setReply] = useState(null)
+  const [error, setError] = useState("")
+  const [offset, setOffset] = useState(0)
+  const ids = (reply?.runs || []).map((run) => `${run.id}:${run.status}`).join(",")
+
+  const load = useCallback(
+    () =>
+      api
+        .liveRuns()
+        .then((next) => {
+          setReply(next)
+          setOffset(next.now - Date.now())
+          setError("")
+        })
+        .catch((err) => setError(err.message)),
+    [],
+  )
+  useEffect(() => {
+    load()
+  }, [load])
+  usePoll(true, load, reply?.total ? 1500 : 4000)
+
+  const [seen, setSeen] = useState(ids)
+  useEffect(() => {
+    if (ids !== seen) {
+      setSeen(ids)
+      onChange()
+    }
+  }, [ids, seen, onChange])
+
+  const now = useNow(Boolean(reply?.total)) + offset
+  if (!reply) return null
+  const { counts } = reply
+
+  return (
+    <section className="panel flush live-runs">
+      <div className="live-head">
+        <p className="lead">
+          {reply.total ? <span className="live-dot" aria-hidden="true" /> : null}
+          Running now
+        </p>
+        <span className="muted tiny">
+          {reply.total
+            ? ["running", "waiting", "queued"]
+                .filter((key) => counts[key])
+                .map((key) => `${counts[key]} ${key}`)
+                .join(" · ")
+            : "Nothing is running."}
+        </span>
+      </div>
+      {error ? <p className="banner">{error}</p> : null}
+      {reply.runs.length ? (
+        <table className="grid runs">
+          <thead>
+            <tr>
+              <th>Flow</th>
+              <th>Request</th>
+              <th>From</th>
+              <th>Status</th>
+              <th>Doing</th>
+              <th>For</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {reply.runs.map((run) => (
+              <tr key={run.id} className="clickable" onClick={() => (window.location.hash = `#/runs/${run.id}`)}>
+                <td className="nowrap">{run.flow_name}</td>
+                <td className="clip">{run.input}</td>
+                <td>
+                  {run.source}
+                  {run.username ? <small className="muted"> · {run.username}</small> : null}
+                </td>
+                <td>
+                  <Status status={run.status} />
+                </td>
+                <td className="clip">{doing(run)}</td>
+                <td className="nowrap" title={run.started_at ? `Started ${when(run.started_at)}` : `Queued ${when(run.created_at)}`}>
+                  {lasting(now - (run.started_at || run.created_at))}
+                </td>
+                <td className="row-actions" onClick={(event) => event.stopPropagation()}>
+                  <button type="button" className="ghost small danger" title="Stop this run" onClick={() => api.cancelRun(run.id).then(load).catch((err) => setError(err.message))}>
+                    <Icon name="stop" size={12} /> Stop
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      {reply.total > reply.runs.length ? <p className="muted tiny live-more">Showing the oldest {reply.runs.length} of {reply.total}.</p> : null}
+    </section>
   )
 }
 
