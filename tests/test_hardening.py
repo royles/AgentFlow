@@ -100,6 +100,21 @@ class RunLimitTests(unittest.TestCase):
         self.assertLess(time.time() - began, 5)
         self.assertTrue(all(step["status"] != "running" for step in done["steps"]))
 
+    def test_quality_runs_and_history_pages_survive_unjudged_and_damaged_judgements(self):
+        run = self.admin.post(f"/api/flows/{self.flow['id']}/runs", json={"input": "Write it [slow]"}).json()
+        time.sleep(0.5)
+        self.admin.post(f"/api/runs/{run['id']}/cancel")
+        from backend import db
+
+        with db.connection() as conn:
+            conn.execute("UPDATE runs SET judgement = '' WHERE id = ?", (run["id"],))
+            conn.execute("UPDATE steps SET judgement = 'not json' WHERE run_id = ?", (run["id"],))
+        for path in ("/api/quality?days=30", f"/api/quality?flow_id={self.flow['id']}&days=30", "/api/runs", "/api/runs?verdict=pass",
+                     f"/api/flows/{self.flow['id']}/versions"):
+            reply = self.admin.get(path)
+            self.assertEqual(reply.status_code, 200, f"{path}: {reply.text[:200]}")
+        self.assertGreaterEqual(self.admin.get("/api/quality?days=30").json()["totals"]["runs"], 1)
+
     def test_one_user_cannot_start_more_runs_than_their_share(self):
         make_user("busy", ["ux", "api", "mcp"])
         busy = login(self.app.url, "busy")

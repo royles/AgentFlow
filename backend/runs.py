@@ -81,7 +81,7 @@ def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: st
             clauses.append(f"{column} = ?")
             values.append(value)
     if verdict in ("pass", "warn", "fail"):
-        clauses.append("json_extract(judgement, '$.verdict') = ?")
+        clauses.append(f"{db.json_field('judgement', '$.verdict')} = ?")
         values.append(verdict)
     limit = max(1, min(int(limit), 200))
     with db.connection() as conn:
@@ -94,8 +94,8 @@ def list_runs(flow_id: str = "", status: str = "", source: str = "", verdict: st
         stats = {}
         if ids:
             for item in conn.execute(
-                f"SELECT run_id, COUNT(*) AS steps, AVG(json_extract(judgement, '$.score')) AS score, "
-                f"SUM(json_extract(judgement, '$.verdict') = 'fail') AS fails, SUM(json_extract(judgement, '$.verdict') = 'warn') AS warns "
+                f"SELECT run_id, COUNT(*) AS steps, AVG({db.json_field('judgement', '$.score')}) AS score, "
+                f"SUM({db.json_field('judgement', '$.verdict')} = 'fail') AS fails, SUM({db.json_field('judgement', '$.verdict')} = 'warn') AS warns "
                 f"FROM steps WHERE run_id IN ({marks}) GROUP BY run_id", ids
             ):
                 stats[item["run_id"]] = dict(item)
@@ -272,19 +272,19 @@ def quality(flow_id: str = "", days: int = 30) -> dict:
     with db.connection() as conn:
         totals = dict(conn.execute(
             f"SELECT COUNT(*) AS runs, SUM(r.status = 'done') AS done, SUM(r.status = 'failed') AS failed, "
-            f"AVG(json_extract(r.judgement, '$.score')) AS run_score, "
-            f"SUM(json_extract(r.judgement, '$.verdict') = 'pass') AS pass, SUM(json_extract(r.judgement, '$.verdict') = 'warn') AS warn, "
-            f"SUM(json_extract(r.judgement, '$.verdict') = 'fail') AS fail, SUM(r.rating = 'up') AS up, SUM(r.rating = 'down') AS down, "
+            f"AVG({db.json_field('r.judgement', '$.score')}) AS run_score, "
+            f"SUM({db.json_field('r.judgement', '$.verdict')} = 'pass') AS pass, SUM({db.json_field('r.judgement', '$.verdict')} = 'warn') AS warn, "
+            f"SUM({db.json_field('r.judgement', '$.verdict')} = 'fail') AS fail, SUM(r.rating = 'up') AS up, SUM(r.rating = 'down') AS down, "
             f"AVG(r.finished_at - r.started_at) AS avg_ms, SUM(r.tokens_in) AS tokens_in, SUM(r.tokens_out) AS tokens_out "
             f"FROM runs r WHERE {condition}", values).fetchone())
         agents = [dict(row) for row in conn.execute(
             f"SELECT r.flow_id, r.flow_name, s.node_id, s.name, COUNT(*) AS steps, "
-            f"AVG(json_extract(s.judgement, '$.score')) AS score, "
-            f"AVG(json_extract(s.judgement, '$.scores.goal_alignment')) AS goal_alignment, "
-            f"AVG(json_extract(s.judgement, '$.scores.intent_fidelity')) AS intent_fidelity, "
-            f"AVG(json_extract(s.judgement, '$.scores.role_adherence')) AS role_adherence, "
-            f"AVG(json_extract(s.judgement, '$.scores.quality')) AS quality, "
-            f"SUM(json_extract(s.judgement, '$.verdict') = 'fail') AS fail, SUM(json_extract(s.judgement, '$.verdict') = 'warn') AS warn, "
+            f"AVG({db.json_field('s.judgement', '$.score')}) AS score, "
+            f"AVG({db.json_field('s.judgement', '$.scores.goal_alignment')}) AS goal_alignment, "
+            f"AVG({db.json_field('s.judgement', '$.scores.intent_fidelity')}) AS intent_fidelity, "
+            f"AVG({db.json_field('s.judgement', '$.scores.role_adherence')}) AS role_adherence, "
+            f"AVG({db.json_field('s.judgement', '$.scores.quality')}) AS quality, "
+            f"SUM({db.json_field('s.judgement', '$.verdict')} = 'fail') AS fail, SUM({db.json_field('s.judgement', '$.verdict')} = 'warn') AS warn, "
             f"SUM(s.attempt > 1) AS retries "
             f"FROM steps s JOIN runs r ON r.id = s.run_id WHERE {condition} AND s.status = 'done' "
             f"GROUP BY r.flow_id, s.node_id ORDER BY score IS NULL, score", values)]
@@ -292,7 +292,7 @@ def quality(flow_id: str = "", days: int = 30) -> dict:
             {"run_id": row["run_id"], "step_id": row["id"], "name": row["name"], "flow_name": row["flow_name"], "judgement": db.loads(row["judgement"], {})}
             for row in conn.execute(
                 f"SELECT s.id, s.run_id, s.name, s.judgement, r.flow_name FROM steps s JOIN runs r ON r.id = s.run_id "
-                f"WHERE {condition} AND json_extract(s.judgement, '$.verdict') IN ('warn', 'fail') ORDER BY s.started_at DESC LIMIT 20", values)
+                f"WHERE {condition} AND {db.json_field('s.judgement', '$.verdict')} IN ('warn', 'fail') ORDER BY s.started_at DESC LIMIT 20", values)
         ]
     round3 = lambda value: round(value, 3) if isinstance(value, float) else value
     return {

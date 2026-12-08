@@ -304,5 +304,11 @@ def loads(value: str, default):
         return default
 
 
+def json_field(column: str, path: str) -> str:
+    """SQL for a field of a JSON column that is NULL when the column is empty or not JSON. A bare json_extract fails the whole query on
+    the first such row, and unjudged runs and steps keep an empty judgement."""
+    return f"CASE WHEN json_valid({column}) THEN json_extract({column}, '{path}') END"
+
+
 def dumps(value) -> str:
     return json.dumps(value, ensure_ascii=False)

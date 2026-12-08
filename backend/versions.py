@@ -185,8 +185,8 @@ def list_versions(flow_ref: str) -> dict:
             row["flow_version"]: dict(row)
             for row in conn.execute(
                 f"SELECT flow_version, COUNT(*) AS runs, SUM(status = 'failed') AS failed, "
-                f"AVG(json_extract(judgement, '$.score')) AS score, SUM(json_extract(judgement, '$.verdict') = 'pass') AS pass, "
-                f"SUM(json_extract(judgement, '$.verdict') IS NOT NULL) AS judged, SUM(rating = 'up') AS up, SUM(rating = 'down') AS down "
+                f"AVG({db.json_field('judgement', '$.score')}) AS score, SUM({db.json_field('judgement', '$.verdict')} = 'pass') AS pass, "
+                f"SUM({db.json_field('judgement', '$.verdict')} IS NOT NULL) AS judged, SUM(rating = 'up') AS up, SUM(rating = 'down') AS down "
                 f"FROM runs WHERE flow_id = ? AND {mine} GROUP BY flow_version",
                 (flow["id"], *params),
             )
