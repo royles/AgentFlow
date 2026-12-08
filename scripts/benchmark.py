@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import os
+import resource
 import statistics
 import subprocess
 import sys
@@ -140,6 +141,7 @@ def child(args) -> dict:
         time.sleep(0.25)
     judged = time.monotonic() - began
     stop.set()
+    used = resource.getrusage(resource.RUSAGE_SELF)
     with db.connection() as conn:
         rows = [dict(row) for row in conn.execute("SELECT status, error, created_at, started_at, finished_at FROM runs")]
     done = [row for row in rows if row["status"] == "done"]
@@ -154,7 +156,8 @@ def child(args) -> dict:
         "run_p50_s": round(_percentile(durations, 0.5), 1), "run_p95_s": round(_percentile(durations, 0.95), 1),
         "queue_wait_p50_s": round(_percentile(waits, 0.5), 1), "queue_wait_p95_s": round(_percentile(waits, 0.95), 1),
         "model_calls": in_flight["calls"], "peak_model_calls": in_flight["peak"], "peak_threads": peak_threads,
-        "peak_rss_mb": round(_peak_rss_mb()), "errors": errors[:3],
+        "peak_rss_mb": round(_peak_rss_mb()), "cpu_s": round(used.ru_utime + used.ru_stime, 1),
+        "cpu_cores_busy": round((used.ru_utime + used.ru_stime) / judged, 2) if judged else 0, "errors": errors[:3],
         "mean_run_s": round(statistics.mean(durations), 1) if durations else None,
     }
     os._exit(print(json.dumps(result), flush=True) or 0)

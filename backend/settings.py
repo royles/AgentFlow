@@ -35,12 +35,13 @@ def data_dir() -> Path:
 
 def run_workers() -> int:
     """Flow runs that may execute at the same time."""
-    return env_int("RUN_WORKERS", 4, 1, 64)
+    return env_int("RUN_WORKERS", 16, 1, 512)
 
 
 def model_concurrency() -> int:
-    """Calls in flight at once to one model at one endpoint, shared by every run and the judge. 0 means no limit."""
-    return env_int("MODEL_CONCURRENCY", 16, 0, 10_000)
+    """Calls in flight at once to one model at one endpoint, shared by every run and the judge. 0 (the default) means no limit;
+    set it to what the provider's quota allows, so many runs share it instead of failing on throttling."""
+    return env_int("MODEL_CONCURRENCY", 0, 0, 10_000)
 
 
 def judge_workers() -> int:
