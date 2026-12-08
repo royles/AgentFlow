@@ -111,3 +111,27 @@ class ModelCallTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JudgeScopeTests(unittest.TestCase):
+    def test_the_judge_is_told_the_date_and_to_judge_only_against_the_request(self):
+        import json
+        from datetime import datetime, timezone
+
+        from backend import judge, models
+
+        prompts = []
+
+        def ask(cfg, prompt, role, system=None):
+            prompts.append(prompt)
+            return json.dumps({"goal_alignment": 5, "intent_fidelity": 5, "role_adherence": 5, "quality": 5, "fulfilment": 5, "verdict": "pass", "reason": "ok"}), {}
+
+        cfg = {"judge": {"provider": "same"}}
+        with mock.patch.object(models, "ask", ask), mock.patch.object(models, "model_name", lambda *args: "m"):
+            judge.judge_step(cfg, "Plan a day", "Plan Monday", {"name": "A", "role": "r", "instructions": "i"}, "Monday 7 December 2026", [])
+            judge.judge_run(cfg, "Plan a day", "Plan Monday", "Monday 7 December 2026")
+        self.assertEqual(len(prompts), 2)
+        for prompt in prompts:
+            self.assertIn(datetime.now(timezone.utc).strftime("%d %B %Y"), prompt)
+            self.assertIn("Judge only against the flow goal and the original request", prompt)
+            self.assertIn("never mark anything down because it differs from what you remember", prompt)
