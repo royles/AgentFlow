@@ -14,12 +14,12 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, approvals, builtin_tools, designer, executor, flow_service, flows, mcp_servers, media, model_settings, model_test, notify, questions, runs, schedules, security, templates, transfer, versions,
+    accesslog, approvals, builtin_tools, db, designer, executor, flow_service, flows, mcp_servers, media, model_settings, model_test, notify, questions, runs, schedules, security, templates, transfer, versions,
 )
-from backend.errors import BadRequest, Forbidden, NotFound
+from backend.errors import BadRequest, Busy, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
 from backend.security import oauth, routes as auth_routes
-from backend.security.middleware import PUBLIC_API, SecurityMiddleware
+from backend.security.middleware import PUBLIC_API, BodyLimitMiddleware, HeadersMiddleware, SecurityMiddleware
 from backend.settings import ROOT, notify_listeners, run_retention_days, scheduler_enabled
 
 DIST = ROOT / "frontend" / "dist"
@@ -130,6 +130,8 @@ class CompressMiddleware:
 
 
 app.add_middleware(CompressMiddleware)
+app.add_middleware(HeadersMiddleware)
+app.add_middleware(BodyLimitMiddleware)
 app.include_router(auth_routes.router)
 app.include_router(oauth.router)
 
@@ -144,6 +146,8 @@ def _call_quietly(func) -> None:
 def _call(func):
     try:
         return func()
+    except Busy as exc:
+        raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "30"}) from exc
     except BadRequest as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except NotFound as exc:
@@ -164,8 +168,17 @@ def _source(payload: dict) -> str:
 # --- catalog -----------------------------------------------------------------------------------
 
 @app.get("/api/health")
-def health() -> dict:
-    return {"status": "ok", "mcp_path": "/mcp", "scheduler": scheduler_enabled()}
+def health() -> JSONResponse:
+    """Up and able to reach its database. Public, and shows nothing about the data."""
+    try:
+        with db.connection() as conn:
+            conn.execute("SELECT 1").fetchone()
+        database = "ok"
+    except Exception:
+        log.exception("Health check could not reach the database")
+        database = "error"
+    body = {"status": "ok" if database == "ok" else "degraded", "database": database, "mcp_path": "/mcp", "scheduler": scheduler_enabled()}
+    return JSONResponse(body, status_code=200 if database == "ok" else 503)
 
 
 @app.get("/.well-known/flow-service.json", include_in_schema=False)

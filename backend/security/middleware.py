@@ -14,6 +14,7 @@ from http.cookies import SimpleCookie
 from backend import security
 from backend.security import store
 from backend.security.config import ADMIN_ROUTES, APP
+from backend.settings import max_body_bytes
 
 SESSION_COOKIE = f"{APP.lower()}_session"
 CSRF_COOKIE = f"{APP.lower()}_csrf"
@@ -171,3 +172,76 @@ def _with_headers(send, extra: list):
         await send(message)
 
     return wrapped
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class BodyLimitMiddleware:
+    """Refuse a request body above the limit before anything reads it, so one caller cannot fill the server's memory."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        limit = max_body_bytes()
+        declared = headers_of(scope).get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            return await _respond(send, 413, {"detail": f"The request is larger than {limit // (1024 * 1024)} MB."})
+        seen = 0
+        started = False
+
+        async def counted():
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > limit:
+                    raise _TooLarge()
+            return message
+
+        async def watching(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted, watching)
+        except _TooLarge:
+            if not started:
+                await _respond(send, 413, {"detail": f"The request is larger than {limit // (1024 * 1024)} MB."})
+
+
+_SECURITY_HEADERS = [
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"SAMEORIGIN"),
+    (b"referrer-policy", b"same-origin"),
+    (b"content-security-policy", b"frame-ancestors 'self'; base-uri 'self'; object-src 'none'"),
+]
+
+
+class HeadersMiddleware:
+    """Headers every response should carry, and no caching of API answers, which hold people's runs and settings."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        api = surface_of(scope["path"]) is not None
+
+        async def wrapped(message):
+            if message["type"] == "http.response.start":
+                present = {key.lower() for key, _ in message.get("headers", [])}
+                extra = [item for item in _SECURITY_HEADERS if item[0] not in present]
+                if api and b"cache-control" not in present:
+                    extra.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": [*message.get("headers", []), *extra]}
+            await send(message)
+
+        await self.app(scope, receive, wrapped)
