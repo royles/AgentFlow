@@ -138,6 +138,8 @@ cd frontend && npm run build
 3. Open the application from the Applications page and sign in. Find the generated admin password in the application log only if you left `AGENTFLOW_ADMIN_PASSWORD` blank.
 4. Choose models on **Models**, as above.
 
+Each run may work for `AGENTFLOW_RUN_TIMEOUT_MINUTES` (default 30; time waiting for a person is not counted) and then fails with that reason. New runs are refused with HTTP 429 and `Retry-After` while `AGENTFLOW_MAX_QUEUED_RUNS` runs (default 100) are waiting for a worker, or while the caller already has `AGENTFLOW_MAX_ACTIVE_RUNS_PER_USER` runs (default 20) going. Request bodies are limited to `AGENTFLOW_MAX_BODY_MB` (default 10).
+
 Runs and judgements that a restart interrupts are marked failed on the next start, so you can run them again. Use a single application instance per data directory. If you run a second instance on shared data, set `AGENTFLOW_SCHEDULER=off` on it so scheduled flows run once.
 
 ## Approvals
