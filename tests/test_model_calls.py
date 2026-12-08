@@ -129,9 +129,30 @@ class JudgeScopeTests(unittest.TestCase):
         cfg = {"judge": {"provider": "same"}}
         with mock.patch.object(models, "ask", ask), mock.patch.object(models, "model_name", lambda *args: "m"):
             judge.judge_step(cfg, "Plan a day", "Plan Monday", {"name": "A", "role": "r", "instructions": "i"}, "Monday 7 December 2026", [])
-            judge.judge_run(cfg, "Plan a day", "Plan Monday", "Monday 7 December 2026")
+            judge.judge_run(cfg, "Plan a day", "Plan Monday", "Monday 7 December 2026", tool_results="- Clock used current_time() and got: 2026-12-08")
         self.assertEqual(len(prompts), 2)
+        self.assertIn("<tool_results>", prompts[1])
+        self.assertIn("got: 2026-12-08", prompts[1])
+        self.assertNotIn("<tool_results>", prompts[0])
         for prompt in prompts:
             self.assertIn(datetime.now(timezone.utc).strftime("%d %B %Y"), prompt)
             self.assertIn("Judge only against the flow goal and the original request", prompt)
             self.assertIn("never mark anything down because it differs from what you remember", prompt)
+
+
+class JudgeEvidenceTests(unittest.TestCase):
+    def test_the_final_judge_sees_what_the_tools_returned(self):
+        from backend import db, judge
+
+        run_id = db.new_id("run")
+        with db.connection() as conn:
+            conn.execute(
+                "INSERT INTO runs (id, flow_id, flow_name, spec, input, status, created_at) VALUES (?, 'f', 'F', '{}', 'What is the date?', 'done', ?)", (run_id, db.now_ms())
+            )
+            conn.execute(
+                "INSERT INTO steps (id, run_id, node_id, name, status, tool_calls, started_at) VALUES (?, ?, 'a', 'Clock', 'done', ?, ?)",
+                (db.new_id("stp"), run_id, db.dumps([{"name": "current_time", "arguments": {"timezone": "UTC"}, "result": '{"iso": "2026-12-08T19:00:00+00:00"}'}]), db.now_ms()),
+            )
+        text = judge.evidence(run_id)
+        self.assertIn("current_time", text)
+        self.assertIn("2026-12-08", text)
