@@ -32,9 +32,12 @@ from backend.errors import BadRequest
 from backend.security import store
 from backend.security.config import APP, CONSENT_NOTE
 from backend.security.middleware import base_url, headers_of
-from backend.security.routes import check_credentials, client_address
+from backend.security.routes import _Limiter, check_credentials, client_address
 
 router = APIRouter()
+
+# Registration is open to anyone who can reach the app, so one address may only register so many clients an hour.
+_registrations = _Limiter(30, 3600)
 
 _VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.\-]*$")
@@ -130,6 +133,10 @@ def check_redirect_uri(uri: str) -> str:
 @router.post("/oauth/register", status_code=201)
 async def register(request: Request):
     _require_enabled()
+    address = client_address(request)
+    if _registrations.blocked(address):
+        return _error("slow_down", "Too many clients registered from this address. Try again later.", 429)
+    _registrations.fail(address)
     try:
         payload = await request.json()
     except ValueError:

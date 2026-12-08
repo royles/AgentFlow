@@ -9,6 +9,7 @@ from backend import security
 from backend.errors import BadRequest, NotFound
 from backend.security import store
 from backend.security.middleware import SESSION_COOKIE, cookies_of, headers_of, is_https
+from backend.settings import trusted_proxies
 
 router = APIRouter()
 
@@ -21,14 +22,24 @@ class _Limiter:
         self.failures: dict[str, list[float]] = {}
         self.lock = threading.Lock()
 
+    MAX_KEYS = 10_000
+
     def blocked(self, key: str) -> bool:
         with self.lock:
             recent = [t for t in self.failures.get(key, []) if time.monotonic() - t < self.window]
-            self.failures[key] = recent
+            if recent:
+                self.failures[key] = recent
+            else:
+                self.failures.pop(key, None)
             return len(recent) >= self.limit
 
     def fail(self, key: str) -> None:
         with self.lock:
+            if len(self.failures) >= self.MAX_KEYS:
+                # Made-up user names would otherwise grow this without end.
+                cutoff = time.monotonic() - self.window
+                self.failures = {name: [t for t in times if t > cutoff] for name, times in self.failures.items()}
+                self.failures = {name: times for name, times in self.failures.items() if times}
             self.failures.setdefault(key, []).append(time.monotonic())
 
     def clear(self, key: str) -> None:
@@ -58,8 +69,13 @@ def check_credentials(username: str, password: str, address: str) -> dict:
 
 
 def client_address(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return forwarded or (request.client.host if request.client else "")
+    """The caller's address for sign-in lockouts. The app sits behind its platform's proxy, which adds the caller's address to the end of
+    X-Forwarded-For; anything before that was written by the caller and cannot be trusted, so a caller cannot dodge the lockout by inventing one."""
+    proxies = trusted_proxies()
+    forwarded = [item.strip() for item in request.headers.get("x-forwarded-for", "").split(",") if item.strip()]
+    if proxies and forwarded:
+        return forwarded[max(0, len(forwarded) - proxies)]
+    return request.client.host if request.client else ""
 
 
 def _call(func):
@@ -103,7 +119,10 @@ def session(request: Request, response: Response) -> dict:
         user = store.get_user(name)
         if user is None:
             roles = security.env("TRUSTED_USER_ROLES", "ux") or "ux"
-            store.create_user(name, None, roles)
+            try:
+                store.create_user(name, None, roles)
+            except BadRequest as exc:
+                raise HTTPException(status_code=403, detail=f"The signed-in name from the proxy cannot be used: {exc}") from exc
             user = store.get_user(name)
         if not user["disabled"] and "ux" in user["roles"].split(","):
             session_id, csrf = store.create_session(user["username"], "header", security.session_hours())

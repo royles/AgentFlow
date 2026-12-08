@@ -372,7 +372,12 @@ def register_client(name: str, redirect_uris: list[str]) -> dict:
     client_id = f"{TOKEN_PREFIX}_client_{secrets.token_urlsafe(16)}"
     with connection() as conn:
         if conn.execute("SELECT COUNT(*) FROM oauth_clients").fetchone()[0] >= 5000:
-            raise BadRequest("Too many registered clients.")
+            # Clients nobody ever signed in with are dropped first, so junk registrations cannot lock real ones out.
+            conn.execute(
+                "DELETE FROM oauth_clients WHERE created_at < ? AND client_id NOT IN (SELECT client_id FROM tokens WHERE client_id != '') "
+                "AND client_id NOT IN (SELECT client_id FROM oauth_codes)", (now() - 86400,))
+            if conn.execute("SELECT COUNT(*) FROM oauth_clients").fetchone()[0] >= 5000:
+                raise BadRequest("Too many registered clients.")
         conn.execute(
             "INSERT INTO oauth_clients (client_id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)",
             (client_id, name, json.dumps(redirect_uris), now()),
