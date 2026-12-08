@@ -268,11 +268,14 @@ function QuestionCard({ item, onAnswered }) {
   function toggle(choice) {
     setPicked((current) => (item.multiple ? (current.includes(choice) ? current.filter((c) => c !== choice) : [...current, choice]) : [choice]))
   }
-  const ready = assumptions.length
-    ? assumptions.every((a) => replies[a.id]?.response && (replies[a.id].response !== "correct" || replies[a.id].text?.trim()))
-    : picked.length > 0 || text.trim().length > 0
+  const ready = assumptions.length ? assumptions.every((a) => replies[a.id]?.response) : picked.length > 0 || text.trim().length > 0
+  const missing = assumptions.filter((a) => replies[a.id]?.response === "correct" && !replies[a.id].text?.trim())
 
   async function send() {
+    if (missing.length) {
+      setError("Say what is right instead for each item marked Not quite.")
+      return
+    }
     setBusy(true)
     setError("")
     try {
@@ -308,8 +311,12 @@ function QuestionCard({ item, onAnswered }) {
                     <button
                       key={value}
                       type="button"
-                      className={`ghost small${reply.response === value ? " on" : ""}`}
-                      onClick={() => setReplies({ ...replies, [a.id]: { ...reply, response: value } })}
+                      className={`ghost small answer-option${reply.response === value ? " on" : ""}`}
+                      aria-pressed={reply.response === value}
+                      onClick={() => {
+                        setError("")
+                        setReplies({ ...replies, [a.id]: { ...reply, response: value } })
+                      }}
                     >
                       {label}
                     </button>
@@ -320,7 +327,11 @@ function QuestionCard({ item, onAnswered }) {
                     type="text"
                     placeholder="What is right instead?"
                     value={reply.text || ""}
-                    onChange={(event) => setReplies({ ...replies, [a.id]: { ...reply, text: event.target.value } })}
+                    aria-invalid={Boolean(error) && !reply.text?.trim()}
+                    onChange={(event) => {
+                      setError("")
+                      setReplies({ ...replies, [a.id]: { ...reply, text: event.target.value } })
+                    }}
                   />
                 ) : null}
               </li>
@@ -332,7 +343,7 @@ function QuestionCard({ item, onAnswered }) {
           {item.choices?.length ? (
             <div className="choices">
               {item.choices.map((choice) => (
-                <label key={choice} className="choice">
+                <label key={choice} className={`choice${picked.includes(choice) ? " on" : ""}`}>
                   <input type={item.multiple ? "checkbox" : "radio"} name={item.id} checked={picked.includes(choice)} onChange={() => toggle(choice)} /> {choice}
                 </label>
               ))}

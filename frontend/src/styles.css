@@ -928,7 +928,14 @@ button.danger { color: var(--danger); }
 .assumptions li { display: grid; gap: 0.25rem; padding: 0.5rem 0.6rem; background: var(--sunken); border-radius: 6px; }
 .assumptions li p { margin: 0; }
 .choices { display: grid; gap: 0.3rem; }
-.choice { display: flex; gap: 0.4rem; align-items: center; }
+.choice { display: flex; gap: 0.4rem; align-items: center; padding: 0.3rem 0.5rem; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+.choice:hover { background: var(--sunken); }
+.choice.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.assumptions .row { gap: 0.4rem; }
+button.answer-option { border-color: var(--border-strong); color: var(--text); }
+button.answer-option.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+button.answer-option.on::before { content: "\2713\00a0"; }
+.assumptions input[aria-invalid="true"] { border-color: var(--danger); }
 .pictures { display: grid; gap: 0.6rem; margin-top: 0.6rem; }
 .picture { display: block; }
 .picture img { display: block; max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); background: #fff; }
