@@ -68,6 +68,14 @@ _FUNCTIONS = {
     "tan": math.tan, "abs": abs, "round": round, "min": min, "max": max, "floor": math.floor, "ceil": math.ceil,
 }
 _CONSTANTS = {"pi": math.pi, "e": math.e}
+# Whole numbers past this size take the worker minutes and gigabytes to build, and a tool call cannot be killed once started.
+MAX_INT_BITS = 4096
+
+
+def _bounded(value):
+    if isinstance(value, int) and value.bit_length() > MAX_INT_BITS:
+        raise ToolError("The result is too large.")
+    return value
 
 
 def _evaluate(node):
@@ -81,7 +89,9 @@ def _evaluate(node):
         left, right = _evaluate(node.left), _evaluate(node.right)
         if isinstance(node.op, ast.Pow) and abs(right) > 1000:
             raise ToolError("Exponents above 1000 are not allowed.")
-        return _BINARY[type(node.op)](left, right)
+        if isinstance(node.op, ast.Pow) and isinstance(left, int) and isinstance(right, int) and right > 0 and abs(left).bit_length() * right > MAX_INT_BITS:
+            raise ToolError("The result is too large.")
+        return _bounded(_BINARY[type(node.op)](left, right))
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY:
         return _UNARY[type(node.op)](_evaluate(node.operand))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _FUNCTIONS and not node.keywords:
@@ -95,7 +105,7 @@ def calculator(args: dict, _ctx=None) -> str:
         return "Error: send an expression of 1 to 500 characters."
     try:
         value = _evaluate(ast.parse(expression, mode="eval"))
-    except (ToolError, SyntaxError, ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
+    except (ToolError, SyntaxError, ValueError, TypeError, ZeroDivisionError, OverflowError, RecursionError, MemoryError) as exc:
         return f"Error: {exc}"
     if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
         value = int(value)
