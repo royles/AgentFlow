@@ -11,3 +11,7 @@ class NotFound(Exception):
 
 class Forbidden(Exception):
     """The caller may see this, but not change it: only its owner or an admin can."""
+
+
+class Busy(BadRequest):
+    """The app is at its limit for now; the caller can try again shortly."""

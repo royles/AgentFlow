@@ -79,3 +79,28 @@ def grant_max_days() -> int:
 def run_retention_days() -> int:
     """Days to keep runs, their steps and judgements. 0 keeps everything."""
     return env_int("RUN_RETENTION_DAYS", 0, 0, 36500)
+
+
+def run_timeout_seconds() -> int:
+    """Longest a run may spend working, not counting time spent waiting for a person. 0 means no limit."""
+    return env_int("RUN_TIMEOUT_MINUTES", 30, 0, 24 * 60) * 60
+
+
+def max_queued_runs() -> int:
+    """Runs that may be waiting for a free worker across the whole app. 0 means no limit."""
+    return env_int("MAX_QUEUED_RUNS", 100, 0, 100_000)
+
+
+def max_active_runs_per_user() -> int:
+    """Runs one user may have queued, running or waiting at once. 0 means no limit."""
+    return env_int("MAX_ACTIVE_RUNS_PER_USER", 20, 0, 100_000)
+
+
+def max_body_bytes() -> int:
+    """Largest request body accepted, in bytes."""
+    return env_int("MAX_BODY_MB", 10, 1, 1024) * 1024 * 1024
+
+
+def trusted_proxies() -> int:
+    """How many reverse proxies sit in front of the app and append to X-Forwarded-For. 0 ignores that header."""
+    return env_int("TRUSTED_PROXIES", 1, 0, 10)

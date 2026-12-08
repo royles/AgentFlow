@@ -20,8 +20,8 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
 from backend import approvals, db, egress, flowspec, judge, mcp_servers, media, model_settings, models, questions, runslots, security
 from backend.builtin_tools import BUILTINS, Tool
-from backend.errors import BadRequest, NotFound
-from backend.settings import max_agent_steps
+from backend.errors import BadRequest, Busy, NotFound
+from backend.settings import max_active_runs_per_user, max_agent_steps, max_queued_runs, run_timeout_seconds
 
 log = logging.getLogger("agentflow")
 
@@ -42,6 +42,10 @@ class Cancelled(Exception):
     pass
 
 
+class RunTimedOut(Cancelled):
+    """The run used up its working time. It stops like a cancelled run but ends as failed, with this message."""
+
+
 class RunContext:
     def __init__(self, run: dict, cfg: dict, history: list[dict]):
         self.run_id = run["id"]
@@ -58,6 +62,11 @@ class RunContext:
         self.notes: dict[str, str] = {}
         self.lock = threading.Lock()
         self.tokens = [0, 0]
+        self.abort = threading.Event()
+        self.root = runslots.root_run.get() or run["id"]
+        self.started = time.monotonic()
+        self.waited_base = runslots.waited_seconds(self.root)
+        self.limit = run_timeout_seconds()
         self._results: list[str] = []
         self._pages: list[str] = []
         self._spec_text = " ".join([self.goal, *[str(node.get("data", {}).get("instructions", "")) for node in self.spec.get("nodes", [])]])
@@ -93,6 +102,12 @@ class RunContext:
         with _cancel_lock:
             if self.run_id in _cancelled or runslots.root_run.get() in _cancelled:
                 raise Cancelled()
+        if self.abort.is_set():
+            raise Cancelled()
+        if self.limit:
+            working = time.monotonic() - self.started - (runslots.waited_seconds(self.root) - self.waited_base)
+            if working > self.limit:
+                raise RunTimedOut(f"The run was stopped after {self.limit // 60} minutes of work (AGENTFLOW_RUN_TIMEOUT_MINUTES). Time spent waiting for a person is not counted.")
 
 
 def interruptible(ctx: RunContext, call, *args, **kwargs):
@@ -160,6 +175,8 @@ def create_run(flow: dict, text: str, source: str, conversation_id: str = "", sc
         raise BadRequest("No agent model is configured. An admin can set one on the Models page.")
     run_id = db.new_id("run")
     with db.connection() as conn:
+        if source != "flow":
+            _admit(conn, security.current_user())
         conn.execute(
             "INSERT INTO runs (id, flow_id, flow_name, flow_version, spec, input, status, source, username, conversation_id, schedule_id, model, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
@@ -167,6 +184,17 @@ def create_run(flow: dict, text: str, source: str, conversation_id: str = "", sc
              security.current_user(), conversation_id, schedule_id, models.model_name(cfg), db.now_ms()),
         )
     return {"id": run_id, "status": "queued"}
+
+
+def _admit(conn, username: str) -> None:
+    """Refuse a new run while too many are waiting for a worker, or while this user already has too many going."""
+    queue, per_user = max_queued_runs(), max_active_runs_per_user()
+    if queue and conn.execute("SELECT COUNT(*) FROM runs WHERE status = 'queued'").fetchone()[0] >= queue:
+        raise Busy(f"AgentFlow already has {queue} runs waiting for a free worker. Try again in a few minutes.")
+    if per_user and username and conn.execute(
+        "SELECT COUNT(*) FROM runs WHERE username = ? AND source != 'flow' AND status IN ('queued', 'running', 'waiting')", (username,)
+    ).fetchone()[0] >= per_user:
+        raise Busy(f"You already have {per_user} runs going. Wait for some to finish, or stop some, then try again.")
 
 
 def recover() -> int:
@@ -194,7 +222,22 @@ def recover() -> int:
 def submit(run_id: str) -> Future:
     """Execute on the run pool, as the current user."""
     context = contextvars.copy_context()
-    return _pool.submit(context.run, _run_top, run_id)
+    future = _pool.submit(context.run, _run_top, run_id)
+    future.add_done_callback(lambda done: _lost(run_id, done))
+    return future
+
+
+def _lost(run_id: str, future: Future) -> None:
+    """A worker that died before it could record how the run ended must not leave the run looking busy."""
+    problem = future.exception() if not future.cancelled() else RuntimeError("the worker was cancelled")
+    if problem is None:
+        return
+    log.error("Run %s worker failed", run_id, exc_info=problem)
+    with db.connection() as conn:
+        conn.execute(
+            "UPDATE runs SET status = 'failed', error = ?, finished_at = ? WHERE id = ? AND status IN ('queued', 'running', 'waiting')",
+            (f"The run stopped unexpectedly: {type(problem).__name__}.", db.now_ms(), run_id),
+        )
 
 
 def _run_top(run_id: str) -> None:
@@ -241,33 +284,43 @@ def _update_run(run_id: str, **fields) -> None:
 
 
 def execute(run_id: str) -> None:
-    run = _load(run_id)
-    if run["status"] == "cancelled":
-        with _cancel_lock:
-            _cancelled.discard(run_id)
-        return
-    cfg = model_settings.load()
-    ctx = RunContext(run, cfg, _history(run))
-    _update_run(run_id, status="running", started_at=db.now_ms())
+    ctx: RunContext | None = None
+    cfg: dict = {}
     try:
+        run = _load(run_id)
+        if run["status"] == "cancelled":
+            return
+        cfg = model_settings.load()
+        ctx = RunContext(run, cfg, _history(run))
+        _update_run(run_id, status="running", started_at=db.now_ms())
         output = _walk(ctx)
         _update_run(run_id, status="done", output=output, outcome=approvals.outcome(run_id), finished_at=db.now_ms(),
                     tokens_in=ctx.tokens[0], tokens_out=ctx.tokens[1])
         if judge.auto_enabled(cfg):
             judge.schedule_run(cfg, run_id, ctx.goal, ctx.request, output, approvals.judge_notes(run_id))
+    except RunTimedOut as exc:
+        _update_run(run_id, status="failed", error=str(exc), finished_at=db.now_ms(), **_tokens(ctx))
     except Cancelled:
-        _update_run(run_id, status="cancelled", error="Cancelled.", finished_at=db.now_ms(), tokens_in=ctx.tokens[0], tokens_out=ctx.tokens[1])
+        _update_run(run_id, status="cancelled", error="Cancelled.", finished_at=db.now_ms(), **_tokens(ctx))
     except Exception as exc:
         message = str(exc) if isinstance(exc, BadRequest) else f"{type(exc).__name__}: {exc}"
         if not isinstance(exc, BadRequest):
             log.exception("Run %s failed", run_id)
-        _update_run(run_id, status="failed", error=model_settings.redact(message, cfg)[:2000], finished_at=db.now_ms(),
-                    tokens_in=ctx.tokens[0], tokens_out=ctx.tokens[1])
+        try:
+            _update_run(run_id, status="failed", error=model_settings.redact(message, cfg or model_settings.load())[:2000], finished_at=db.now_ms(), **_tokens(ctx))
+        except Exception:
+            log.exception("Run %s could not be marked failed", run_id)
     finally:
-        with db.connection() as conn:
-            conn.execute("UPDATE steps SET status = 'cancelled', finished_at = ? WHERE run_id = ? AND status = 'running'", (db.now_ms(), run_id))
-        with _cancel_lock:
-            _cancelled.discard(run_id)
+        try:
+            with db.connection() as conn:
+                conn.execute("UPDATE steps SET status = 'cancelled', finished_at = ? WHERE run_id = ? AND status = 'running'", (db.now_ms(), run_id))
+        finally:
+            with _cancel_lock:
+                _cancelled.discard(run_id)
+
+
+def _tokens(ctx: "RunContext | None") -> dict:
+    return {"tokens_in": ctx.tokens[0], "tokens_out": ctx.tokens[1]} if ctx else {}
 
 
 # --- walking the graph -------------------------------------------------------------------------
@@ -293,44 +346,51 @@ def _walk(ctx: RunContext) -> str:
         return not (source["type"] == "agent" and source["data"]["router"]) or routes.get(edge["source"]) == edge["target"]
 
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="agent") as branch_pool:
-        while pending or running:
-            ctx.check()
-            for node_id in list(pending):
-                if not all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]):
+        try:
+            while pending or running:
+                ctx.check()
+                for node_id in list(pending):
+                    if not all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]):
+                        continue
+                    pending.remove(node_id)
+                    feeds = [e for e in incoming[node_id] if active(e)]
+                    if not feeds:
+                        state[node_id] = "skipped"
+                        continue
+                    if node_id == finish:
+                        parts = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
+                        outputs[finish] = parts[0][1] if len(parts) == 1 else "\n\n".join(
+                            f"## {node['data'].get('name', node['id'])}\n\n{text}" for node, text in parts)
+                        state[finish] = "done"
+                        continue
+                    inputs = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
+                    context = contextvars.copy_context()
+                    work = run_checkpoint if ctx.nodes[node_id]["type"] == "approval" else run_agent
+                    running[branch_pool.submit(context.run, work, ctx, ctx.nodes[node_id], inputs)] = node_id
+                if not running:
+                    if pending and not any(
+                        all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]) for node_id in pending
+                    ):
+                        raise BadRequest("The flow could not continue: some agents are waiting for inputs that never arrive.")
                     continue
-                pending.remove(node_id)
-                feeds = [e for e in incoming[node_id] if active(e)]
-                if not feeds:
-                    state[node_id] = "skipped"
-                    continue
-                if node_id == finish:
-                    parts = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
-                    outputs[finish] = parts[0][1] if len(parts) == 1 else "\n\n".join(
-                        f"## {node['data'].get('name', node['id'])}\n\n{text}" for node, text in parts)
-                    state[finish] = "done"
-                    continue
-                inputs = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
-                context = contextvars.copy_context()
-                work = run_checkpoint if ctx.nodes[node_id]["type"] == "approval" else run_agent
-                running[branch_pool.submit(context.run, work, ctx, ctx.nodes[node_id], inputs)] = node_id
-            if not running:
-                if pending and not any(
-                    all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]) for node_id in pending
-                ):
-                    raise BadRequest("The flow could not continue: some agents are waiting for inputs that never arrive.")
-                continue
-            done, _ = wait(list(running), return_when=FIRST_COMPLETED)
-            for future in done:
-                node_id = running.pop(future)
-                result = future.result()  # an agent failure fails the run
-                if result.get("blocked"):
-                    blocked.append({"node": ctx.nodes[node_id], "reason": result["blocked"], "text": result["output"]})
-                    state[node_id] = "skipped"
-                    continue
-                outputs[node_id] = result["output"]
-                state[node_id] = "done"
-                if result.get("route"):
-                    routes[node_id] = result["route"]
+                done, _ = wait(list(running), return_when=FIRST_COMPLETED)
+                for future in done:
+                    node_id = running.pop(future)
+                    result = future.result()  # an agent failure fails the run
+                    if result.get("blocked"):
+                        blocked.append({"node": ctx.nodes[node_id], "reason": result["blocked"], "text": result["output"]})
+                        state[node_id] = "skipped"
+                        continue
+                    outputs[node_id] = result["output"]
+                    state[node_id] = "done"
+                    if result.get("route"):
+                        routes[node_id] = result["route"]
+        except BaseException:
+            # One branch failing, or the run being stopped, must not leave the other branches working on a run that is over.
+            ctx.abort.set()
+            branch_pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
     if state.get(finish) != "done":
         if blocked:
             return _stopped_statement(ctx, blocked, state)
@@ -580,8 +640,8 @@ def run_agent(ctx: RunContext, node: dict, inputs: list[tuple[dict, str]], kind:
         step_id = _insert_step(ctx, node, kind, attempt, parent_id, prompt)
         try:
             result = _agent_turns(ctx, node, step_id, prompt, depth)
-        except Cancelled:
-            _finish_step(step_id, status="cancelled", error="Cancelled.")
+        except Cancelled as exc:
+            _finish_step(step_id, status="cancelled", error=str(exc) or "Cancelled.")
             raise
         except Exception as exc:
             message = str(exc) if isinstance(exc, BadRequest) else f"{type(exc).__name__}: {exc}"
