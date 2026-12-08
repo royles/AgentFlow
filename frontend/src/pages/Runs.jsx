@@ -176,8 +176,8 @@ function RunList({ flows, params }) {
   )
 }
 
-function doing(run) {
-  if (run.status === "queued") return `In the queue, #${run.position}`
+function doing(run, slots) {
+  if (run.status === "queued") return slots && slots.in_use >= slots.total ? `Waiting for a run slot (all ${slots.total} in use), #${run.position} in line` : `In the queue, #${run.position}`
   if (run.status === "waiting") {
     const parts = []
     if (run.approvals) parts.push(`${run.approvals} approval${run.approvals === 1 ? "" : "s"}`)
@@ -238,6 +238,12 @@ function LiveRuns({ onChange }) {
                 .join(" · ")
             : "Nothing is running."}
         </span>
+        <span className="spacer" />
+        {reply.slots ? (
+          <span className="muted tiny" title="Runs that execute at once (AGENTFLOW_RUN_WORKERS). A run waiting for a person gives its slot up.">
+            Run slots: {reply.slots.in_use} of {reply.slots.total} in use
+          </span>
+        ) : null}
       </div>
       {error ? <p className="banner">{error}</p> : null}
       {reply.runs.length ? (
@@ -265,7 +271,7 @@ function LiveRuns({ onChange }) {
                 <td>
                   <Status status={run.status} />
                 </td>
-                <td className="clip">{doing(run)}</td>
+                <td className="clip">{doing(run, reply.slots)}</td>
                 <td className="nowrap" title={run.started_at ? `Started ${when(run.started_at)}` : `Queued ${when(run.created_at)}`}>
                   {lasting(now - (run.started_at || run.created_at))}
                 </td>

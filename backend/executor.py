@@ -67,6 +67,8 @@ class RunContext:
         self.started = time.monotonic()
         self.waited_base = runslots.waited_seconds(self.root)
         self.limit = run_timeout_seconds()
+        # Set when whoever is waiting on this run stops waiting, as a parent run does for its sub-flow when it is stopped.
+        self.abandoned = models.abandoned.get()
         self._results: list[str] = []
         self._pages: list[str] = []
         self._spec_text = " ".join([self.goal, *[str(node.get("data", {}).get("instructions", "")) for node in self.spec.get("nodes", [])]])
@@ -102,7 +104,7 @@ class RunContext:
         with _cancel_lock:
             if self.run_id in _cancelled or runslots.root_run.get() in _cancelled:
                 raise Cancelled()
-        if self.abort.is_set():
+        if self.abort.is_set() or (self.abandoned is not None and self.abandoned.is_set()):
             raise Cancelled()
         if self.limit:
             working = time.monotonic() - self.started - (runslots.waited_seconds(self.root) - self.waited_base)
@@ -351,51 +353,53 @@ def _walk(ctx: RunContext) -> str:
         source = ctx.nodes[edge["source"]]
         return not (source["type"] == "agent" and source["data"]["router"]) or routes.get(edge["source"]) == edge["target"]
 
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="agent") as branch_pool:
-        try:
-            while pending or running:
-                ctx.check()
-                for node_id in list(pending):
-                    if not all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]):
-                        continue
-                    pending.remove(node_id)
-                    feeds = [e for e in incoming[node_id] if active(e)]
-                    if not feeds:
-                        state[node_id] = "skipped"
-                        continue
-                    if node_id == finish:
-                        parts = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
-                        outputs[finish] = parts[0][1] if len(parts) == 1 else "\n\n".join(
-                            f"## {node['data'].get('name', node['id'])}\n\n{text}" for node, text in parts)
-                        state[finish] = "done"
-                        continue
-                    inputs = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
-                    context = contextvars.copy_context()
-                    work = run_checkpoint if ctx.nodes[node_id]["type"] == "approval" else run_agent
-                    running[branch_pool.submit(context.run, work, ctx, ctx.nodes[node_id], inputs)] = node_id
-                if not running:
-                    if pending and not any(
-                        all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]) for node_id in pending
-                    ):
-                        raise BadRequest("The flow could not continue: some agents are waiting for inputs that never arrive.")
+    branch_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="agent")
+    try:
+        while pending or running:
+            ctx.check()
+            for node_id in list(pending):
+                if not all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]):
                     continue
-                done, _ = wait(list(running), return_when=FIRST_COMPLETED)
-                for future in done:
-                    node_id = running.pop(future)
-                    result = future.result()  # an agent failure fails the run
-                    if result.get("blocked"):
-                        blocked.append({"node": ctx.nodes[node_id], "reason": result["blocked"], "text": result["output"]})
-                        state[node_id] = "skipped"
-                        continue
-                    outputs[node_id] = result["output"]
-                    state[node_id] = "done"
-                    if result.get("route"):
-                        routes[node_id] = result["route"]
-        except BaseException:
-            # One branch failing, or the run being stopped, must not leave the other branches working on a run that is over.
-            ctx.abort.set()
-            branch_pool.shutdown(wait=False, cancel_futures=True)
-            raise
+                pending.remove(node_id)
+                feeds = [e for e in incoming[node_id] if active(e)]
+                if not feeds:
+                    state[node_id] = "skipped"
+                    continue
+                if node_id == finish:
+                    parts = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
+                    outputs[finish] = parts[0][1] if len(parts) == 1 else "\n\n".join(
+                        f"## {node['data'].get('name', node['id'])}\n\n{text}" for node, text in parts)
+                    state[finish] = "done"
+                    continue
+                inputs = [(ctx.nodes[e["source"]], outputs[e["source"]]) for e in feeds]
+                context = contextvars.copy_context()
+                work = run_checkpoint if ctx.nodes[node_id]["type"] == "approval" else run_agent
+                running[branch_pool.submit(context.run, work, ctx, ctx.nodes[node_id], inputs)] = node_id
+            if not running:
+                if pending and not any(
+                    all(state.get(e["source"]) in ("done", "skipped") for e in incoming[node_id]) for node_id in pending
+                ):
+                    raise BadRequest("The flow could not continue: some agents are waiting for inputs that never arrive.")
+                continue
+            done, _ = wait(list(running), timeout=1.0, return_when=FIRST_COMPLETED)
+            for future in done:
+                node_id = running.pop(future)
+                result = future.result()  # an agent failure fails the run
+                if result.get("blocked"):
+                    blocked.append({"node": ctx.nodes[node_id], "reason": result["blocked"], "text": result["output"]})
+                    state[node_id] = "skipped"
+                    continue
+                outputs[node_id] = result["output"]
+                state[node_id] = "done"
+                if result.get("route"):
+                    routes[node_id] = result["route"]
+    except BaseException:
+        # One branch failing, or the run being stopped, must not leave the other branches working on a run that is over. The run
+        # does not wait for them either: a branch stuck in a call must not keep the run, and its slot, from ending.
+        ctx.abort.set()
+        branch_pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    branch_pool.shutdown(wait=True)
 
     if state.get(finish) != "done":
         if blocked:

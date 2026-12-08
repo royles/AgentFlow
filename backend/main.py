@@ -184,11 +184,15 @@ def health() -> JSONResponse:
 @app.get("/api/capacity")
 def capacity() -> dict:
     """Admin: how busy the run workers and models are right now, and the limits that apply."""
+    holding = runslots.holders()
     with db.connection() as conn:
         counts = {row[0]: row[1] for row in conn.execute("SELECT status, COUNT(*) FROM runs WHERE status IN ('queued', 'running', 'waiting') GROUP BY status")}
+        found = {row["id"]: dict(row) for row in conn.execute(
+            f"SELECT id, flow_name, status, username, started_at FROM runs WHERE id IN ({', '.join('?' * len(holding))})", holding)} if holding else {}
     return {
         "runs": {status: counts.get(status, 0) for status in ("queued", "running", "waiting")},
         "slots": runslots.stats(),
+        "holding": [found.get(run_id, {"id": run_id, "status": "unknown"}) for run_id in holding],
         "models": models.usage(),
         "limits": {
             "run_workers": settings.run_workers(), "run_threads": runslots.pool_size(), "judge_workers": settings.judge_workers(),

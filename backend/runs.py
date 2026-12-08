@@ -6,7 +6,7 @@ sees their own runs; admins see every run.
 
 import time
 
-from backend import approvals, db, executor, flows, questions, security
+from backend import approvals, db, executor, flows, questions, runslots, security
 from backend.errors import BadRequest, NotFound
 
 RATINGS = ("up", "down", "")
@@ -150,7 +150,9 @@ def live() -> dict:
         item["approvals"] = len(pending.get(row["id"]) or [])
         item["questions"] = len(asked.get(row["id"]) or [])
         items.append(item)
-    return {"runs": items, "counts": counts, "total": sum(counts.values()), "now": db.now_ms()}
+    slots = runslots.stats()
+    return {"runs": items, "counts": counts, "total": sum(counts.values()), "now": db.now_ms(),
+            "slots": {"total": slots["slots"], "in_use": slots["working"], "waiting_for_slot": slots["waiting_for_slot"]}}
 
 
 def start(flow_ref: str, payload: dict, source: str) -> dict:

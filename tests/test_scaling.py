@@ -78,6 +78,85 @@ class ModelGateTests(unittest.TestCase):
             self.assertIsNone(models._gate(("openai", "x", "m")))
 
 
+class SlotTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(runslots, "_capacity", 1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def start(self, target, *args) -> threading.Thread:
+        thread = threading.Thread(target=target, args=args, daemon=True)
+        thread.start()
+        time.sleep(0.1)
+        return thread
+
+    def test_two_branches_answered_while_slots_are_full_do_not_leak_a_slot(self):
+        runslots.enter("x")
+        runslots.pause("x")
+        runslots.enter("y")
+        first = self.start(runslots.resume, "x")
+        runslots.pause("x")
+        second = self.start(runslots.resume, "x")
+        runslots.leave("y")
+        first.join(2)
+        second.join(2)
+        runslots.leave("x")
+        self.assertEqual(runslots.stats()["working"], 0)
+        nxt = self.start(runslots.enter, "z")
+        nxt.join(2)
+        self.assertFalse(nxt.is_alive(), "a new run could not start after every run had ended")
+        runslots.leave("z")
+
+    def test_many_branches_waiting_and_resuming_always_give_every_slot_back(self):
+        def run(run_id):
+            runslots.enter(run_id)
+            branches = [threading.Thread(target=lambda: [runslots.pause(run_id), time.sleep(0.01), runslots.resume(run_id)]) for _ in range(4)]
+            for branch in branches:
+                branch.start()
+            for branch in branches:
+                branch.join(10)
+            runslots.leave(run_id)
+
+        with mock.patch.object(runslots, "_capacity", 3):
+            threads = [threading.Thread(target=run, args=(f"r{index}",)) for index in range(30)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(20)
+        self.assertEqual(runslots.stats()["working"], 0)
+        self.assertEqual(runslots.holders(), [])
+
+    def test_an_answered_run_goes_ahead_of_runs_not_started_yet(self):
+        order = []
+        runslots.enter("a")
+        runslots.pause("a")
+        runslots.enter("b")
+        resumed = self.start(lambda: (runslots.resume("a"), order.append("a")))
+        queued = self.start(lambda: (runslots.enter("c"), order.append("c")))
+        runslots.leave("b")
+        resumed.join(2)
+        runslots.leave("a")
+        queued.join(2)
+        runslots.leave("c")
+        self.assertEqual(order, ["a", "c"])
+
+
+class StopTests(unittest.TestCase):
+    def test_a_sub_flow_stops_when_its_parent_stops_waiting_for_it(self):
+        from backend import executor
+
+        stop = threading.Event()
+        token = models.abandoned.set(stop)
+        try:
+            ctx = executor.RunContext({"id": "child", "spec": {"nodes": []}, "flow_name": "f", "flow_id": "f", "username": "", "source": "flow", "input": ""}, {}, [])
+        finally:
+            models.abandoned.reset(token)
+        ctx.check()
+        stop.set()
+        with self.assertRaises(executor.Cancelled):
+            ctx.check()
+
+
 class SizingTests(unittest.TestCase):
     def test_many_more_threads_than_slots_so_waiting_runs_cannot_starve_others(self):
         self.assertGreaterEqual(runslots.pool_size(), runslots.run_workers() + 60)
