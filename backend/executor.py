@@ -694,9 +694,17 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
     thoughts: list[dict] = []
     timing = {"model_ms": 0, "tool_ms": 0, "model_turns": []}
 
-    def activity(kind: str, label: str = "") -> None:
-        """What the step is waiting on right now, so a slow model or tool shows in the trace while it happens."""
-        shown = {"timing": timing, "activity": {"kind": kind, "label": label, "since": db.now_ms()}, **({"thinking": thoughts} if thoughts else {})}
+    current: dict = {}
+
+    def activity(kind: str | None, label: str = "", progress: dict | None = None) -> None:
+        """What the step is waiting on right now, so a slow model or tool shows in the trace while it happens. With only
+        progress, it adds how the current model call is going (tokens so far, a retry) and keeps when it began."""
+        if kind is not None:
+            current.clear()
+            current.update({"kind": kind, "label": label, "since": db.now_ms()})
+        if progress is not None:
+            current["progress"] = progress
+        shown = {"timing": timing, "activity": dict(current), **({"thinking": thoughts} if thoughts else {})}
         with db.connection() as conn:
             conn.execute("UPDATE steps SET thoughts = ? WHERE id = ?", (db.dumps(shown), step_id))
 
@@ -713,10 +721,10 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
             messages.append({"role": "user", "content": "You have used all your tool calls. Give your final output now."})
         activity("model", models.model_name(ctx.cfg, "llm", data["model"]))
         asked_at = time.monotonic()
-        reply = interruptible(ctx, models.chat, ctx.cfg, system, messages, [tool.spec() for tool in offer], model=data["model"], options=options)
+        reply = _ask_model(ctx, activity, ctx.cfg, system, messages, [tool.spec() for tool in offer], model=data["model"], options=options)
         took = int((time.monotonic() - asked_at) * 1000)
         timing["model_ms"] += took
-        timing["model_turns"].append({"turn": turn + 1, "ms": took, "tool_calls": len(reply["tool_calls"])})
+        timing["model_turns"].append({"turn": turn + 1, "ms": took, "tool_calls": len(reply["tool_calls"]), **_turn_figures(reply)})
         tokens[0] += int(reply["usage"].get("input") or 0)
         tokens[1] += int(reply["usage"].get("output") or 0)
         ctx.add_tokens(reply["usage"])
@@ -798,7 +806,7 @@ def _self_review(ctx: RunContext, node: dict, draft: str, calls: list[dict], thi
     activity("model", "self-review")
     asked_at = time.monotonic()
     try:
-        reply = interruptible(ctx, models.chat, ctx.cfg, SELF_REVIEW_SYSTEM, [{"role": "user", "content": prompt}], [], model=data["model"], options={"thinking": thinking})
+        reply = _ask_model(ctx, activity, ctx.cfg, SELF_REVIEW_SYSTEM, [{"role": "user", "content": prompt}], [], model=data["model"], options={"thinking": thinking})
     except Cancelled:
         raise
     except Exception as exc:
@@ -806,7 +814,7 @@ def _self_review(ctx: RunContext, node: dict, draft: str, calls: list[dict], thi
         return draft, {"verdict": "skipped", "assessment": f"The self-review could not run: {model_settings.redact(str(exc), ctx.cfg)[:300]}", "revised": False}
     took = int((time.monotonic() - asked_at) * 1000)
     timing["model_ms"] += took
-    timing["model_turns"].append({"turn": "self-review", "ms": took, "tool_calls": 0})
+    timing["model_turns"].append({"turn": "self-review", "ms": took, "tool_calls": 0, **_turn_figures(reply)})
     tokens[0] += int(reply["usage"].get("input") or 0)
     tokens[1] += int(reply["usage"].get("output") or 0)
     ctx.add_tokens(reply["usage"])
@@ -814,6 +822,36 @@ def _self_review(ctx: RunContext, node: dict, draft: str, calls: list[dict], thi
     verdict, assessment, revised = parse_self_review(reply["text"])
     keep = verdict != "REVISE" or not revised
     return (draft if keep else revised), {"verdict": "KEEP" if keep else "REVISE", "assessment": assessment, "revised": not keep, "draft": None if keep else draft[:MAX_THOUGHT]}
+
+
+def _ask_model(ctx: RunContext, activity, *args, **kwargs) -> dict:
+    """A model turn that shows on the step, while it runs, how it is going: waiting for a turn, tokens so far, or a retry."""
+    live = threading.Event()
+    live.set()
+
+    def report(info: dict) -> None:
+        if not live.is_set():
+            return
+        try:
+            activity(None, progress=info)
+        except Exception:
+            log.debug("Could not record model progress", exc_info=True)
+
+    token = models.progress.set(report)
+    try:
+        return interruptible(ctx, models.chat, *args, **kwargs)
+    finally:
+        live.clear()
+        models.progress.reset(token)
+
+
+def _turn_figures(reply: dict) -> dict:
+    """Tokens sent and received, and how long the model took to start replying, which says whether a slow turn was waiting or writing."""
+    timing = reply.get("timing") or {}
+    figures = {"tokens_in": int(reply["usage"].get("input") or 0), "tokens_out": int(reply["usage"].get("output") or 0)}
+    if timing.get("first_token_ms") is not None:
+        figures["first_token_ms"] = timing["first_token_ms"]
+    return figures
 
 
 def parse_self_review(text: str) -> tuple[str, str, str]:

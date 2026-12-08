@@ -933,3 +933,10 @@ button.danger { color: var(--danger); }
 .picture { display: block; }
 .picture img { display: block; max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); background: #fff; }
 .call .pictures { margin: 0; padding: 0.5rem; }
+.model-turns { margin: 0.4rem 0; }
+.model-turns p { margin: 0.2rem 0; }
+table.grid.compact { margin-top: 0.3rem; font-size: 0.76rem; }
+table.grid.compact th, table.grid.compact td { padding: 0.2rem 0.45rem; font-variant-numeric: tabular-nums; }
+.tokens { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.step-meta .tokens { color: var(--muted); }
+.run-tokens { margin: 0.2rem 0 0; }

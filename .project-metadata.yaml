@@ -56,6 +56,14 @@ environment_variables:
     default: "0"
     description: Calls in flight at once to one model, shared by all runs and the judge. Set it to what the provider's quota allows so runs queue for the model instead of failing on throttling. 0 means no limit.
     required: false
+  AGENTFLOW_MODEL_TIMEOUT_SECONDS:
+    default: "600"
+    description: Longest wait for a model's first token, or the next one while streaming. A reply that keeps streaming is never cut off. A call that times out is not retried.
+    required: false
+  AGENTFLOW_OPENAI_EXTRA_BODY:
+    default: ""
+    description: 'JSON merged into every OpenAI-compatible request, for example {"chat_template_kwargs": {"enable_thinking": false}} to turn reasoning off for Nemotron or Qwen3 on vLLM or NIM.'
+    required: false
   AGENTFLOW_SCHEDULER:
     default: "on"
     description: Run scheduled flows. Set off on a second instance that shares the data directory.

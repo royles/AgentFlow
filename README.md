@@ -166,6 +166,25 @@ The CPU figures include the fake model, which runs in the same process. On the d
 
 Raise `AGENTFLOW_RUN_WORKERS` until runs stop queuing, and set `AGENTFLOW_MODEL_CONCURRENCY` just under your model quota. Admins can watch `GET /api/capacity`: runs queued, running and waiting, slots in use, and model calls in flight against the limit.
 
+### Slow model replies
+
+Replies from OpenAI-compatible servers are streamed. While a model works, the run shows what it is doing:
+- **Waiting for the model, no reply yet:** the server is queuing the request or reading a long prompt.
+- **Model thinking:** the model is reasoning, with a token count.
+- **Model writing:** the model is producing its answer, with a token count.
+- **Model busy, retrying:** the server answered HTTP 429 or 5xx.
+
+When a step finishes, the trace shows how long the model took to start replying and how many tokens it wrote. Together these tell a busy server apart from a model that writes a lot.
+
+Reasoning models such as NVIDIA Nemotron, Qwen3 and DeepSeek-R1 think by default, often for thousands of tokens per turn, and an agent makes a turn for every round of tool calls. On vLLM or NIM, turn reasoning off with `AGENTFLOW_OPENAI_EXTRA_BODY={"chat_template_kwargs": {"enable_thinking": false}}`. The option applies to every call, so use it only with a server that accepts it.
+
+| Variable | Default | What it controls |
+| --- | --- | --- |
+| `AGENTFLOW_MODEL_STREAM` | on | Stream replies. Off waits for the whole reply in one response. |
+| `AGENTFLOW_MODEL_TIMEOUT_SECONDS` | 600 | Longest wait for the first token, or for the next one while streaming. A reply that keeps streaming is never cut off. A call that times out is not retried. |
+| `AGENTFLOW_MODEL_RETRIES` | 4 | Retries when the server is busy (HTTP 429, 5xx) or the connection drops. A `Retry-After` header is honoured. |
+| `AGENTFLOW_OPENAI_EXTRA_BODY` | none | JSON object merged into every OpenAI-compatible request. |
+
 ```bash
 python3 scripts/benchmark.py --workers 16 64 --runs 200 --latency 2
 python3 scripts/benchmark.py --workers 64 --runs 200 --rate-limit 40 --model-concurrency 32

@@ -44,6 +44,38 @@ def model_concurrency() -> int:
     return env_int("MODEL_CONCURRENCY", 0, 0, 10_000)
 
 
+def model_timeout_seconds() -> int:
+    """Longest wait for a model to send anything: its first token, or the next one while streaming. A long reply that keeps
+    streaming is never cut off; the run's own time limit still applies."""
+    return env_int("MODEL_TIMEOUT_SECONDS", 600, 10, 3600)
+
+
+def model_retries() -> int:
+    """Retries of a model call refused for being busy (HTTP 429, 5xx) or dropped on the way. A call that timed out is not
+    retried: asking again would take as long."""
+    return env_int("MODEL_RETRIES", 4, 0, 10)
+
+
+def model_stream() -> bool:
+    """Stream replies from OpenAI-compatible servers, so a long answer shows progress and is not cut off by a timeout."""
+    return env_flag("MODEL_STREAM", True)
+
+
+def openai_extra_body() -> dict:
+    """Extra JSON fields for every OpenAI-compatible request (AGENTFLOW_OPENAI_EXTRA_BODY), for server options the API has no
+    field for, such as {"chat_template_kwargs": {"enable_thinking": false}} to turn a vLLM or NIM model's reasoning off."""
+    import json
+
+    raw = env("OPENAI_EXTRA_BODY")
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def judge_workers() -> int:
     """Judgements made at once. Each run asks for several, so by default this keeps pace with the run workers."""
     return env_int("JUDGE_WORKERS", max(3, run_workers()), 1, 256)

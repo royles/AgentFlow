@@ -13,7 +13,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from backend.errors import BadRequest
-from backend.settings import model_concurrency
+from backend.settings import model_concurrency, model_timeout_seconds
 
 _PROFILE_PREFIXES = ("us", "eu", "apac", "jp", "au", "ca", "global", "us-gov")
 _BLANK_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
@@ -37,7 +37,7 @@ def client(service: str, creds: dict):
             if len(_clients) >= 16:
                 _clients.clear()
             # Clients are safe to share between threads; sessions are not, so each gets its own.
-            config = Config(max_pool_connections=max(64, model_concurrency() * 2), connect_timeout=10, read_timeout=300,
+            config = Config(max_pool_connections=max(64, model_concurrency() * 2), connect_timeout=10, read_timeout=model_timeout_seconds(),
                             retries={"max_attempts": 8, "mode": "adaptive"})
             _clients[key] = boto3.session.Session().client(service, config=config, **kwargs)
         return _clients[key]

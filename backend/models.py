@@ -21,6 +21,9 @@ from backend.settings import model_concurrency
 # Set by a caller that may stop waiting for this call, such as a run being stopped; a call still queued for the model then gives up.
 abandoned: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar("model_call_abandoned", default=None)
 
+# Set by a caller that shows what the call is doing: called with {"queued"}, {"tokens", "thinking", "first_token_s"} or {"retry", ...}.
+progress: contextvars.ContextVar = contextvars.ContextVar("model_call_progress", default=None)
+
 _gates: dict[tuple, threading.BoundedSemaphore] = {}
 _gates_lock = threading.Lock()
 _in_use: dict[tuple, int] = {}
@@ -48,10 +51,13 @@ def _gate(key: tuple) -> threading.BoundedSemaphore | None:
 
 
 def _acquire(gate: threading.BoundedSemaphore, key: tuple) -> None:
-    stop = abandoned.get()
-    while not gate.acquire(timeout=0.2):
-        if stop is not None and stop.is_set():
-            raise Abandoned("The caller stopped waiting for a turn with the model.")
+    stop, report = abandoned.get(), progress.get()
+    if not gate.acquire(blocking=False):
+        if report is not None:
+            report({"queued": True, "limit": model_concurrency()})
+        while not gate.acquire(timeout=0.2):
+            if stop is not None and stop.is_set():
+                raise Abandoned("The caller stopped waiting for a turn with the model.")
     with _gates_lock:
         _in_use[key] = _in_use.get(key, 0) + 1
 
@@ -92,10 +98,11 @@ def chat(cfg: dict, system: str, messages: list[dict], tools: list[dict] | None 
         gate = _gate(key)
         if gate is not None:
             _acquire(gate, key)
+        calling = {**(options or {}), "progress": progress.get(), "stop": abandoned.get()}
         try:
             if section["provider"] == "bedrock":
                 return bedrock.chat(model_settings.bedrock_credentials(cfg, role), chosen, system, messages, tools or [], options or {})
-            return openai_compat.chat(model_settings.openai_credentials(cfg, role), chosen, system, messages, tools or [], options or {})
+            return openai_compat.chat(model_settings.openai_credentials(cfg, role), chosen, system, messages, tools or [], calling)
         finally:
             if gate is not None:
                 _release(gate, key)
@@ -113,10 +120,16 @@ def thinking_options(thinking: dict) -> dict:
 
 
 def generate(cfg: dict, prompt: str, role: str = "llm", system: str = "") -> str:
+    return ask(cfg, prompt, role, system)[0]
+
+
+def ask(cfg: dict, prompt: str, role: str = "llm", system: str = "") -> tuple[str, dict]:
+    """One prompt, one answer, and the tokens it took: {"input", "output"}."""
     reply = chat(cfg, system, [{"role": "user", "content": prompt}], role=role, options={"temperature": 0})
     if not reply["text"]:
         raise BadRequest("The model returned an empty reply.")
-    return reply["text"]
+    usage = reply.get("usage") or {}
+    return reply["text"], {"input": int(usage.get("input") or 0), "output": int(usage.get("output") or 0)}
 
 
 def parse_json(text: str, kind: str = "object"):

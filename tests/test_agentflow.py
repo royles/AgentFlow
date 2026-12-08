@@ -147,6 +147,20 @@ class AppTests(unittest.TestCase):
         step_prompt = next(body for body in judged if "1250 * 0.2 + 4" in body and "<actions>" in body)
         self.assertIn('calculator({\\"expression\\": \\"1250 * 0.2 + 4\\"})', step_prompt)
 
+    def test_trace_counts_tokens_sent_and_received(self):
+        run = self.run_flow(self.flow("assistant")["id"], "What is 6 * 7?")
+        self.assertEqual(run["status"], "done", run["error"])
+        step = run["steps"][0]
+        turns = step["thoughts"]["timing"]["model_turns"]
+        self.assertGreaterEqual(len(turns), 2)
+        for turn in turns:
+            self.assertEqual((turn["tokens_in"], turn["tokens_out"]), (12, 8))
+            self.assertIn("first_token_ms", turn)
+        self.assertEqual(step["tokens_in"], sum(turn["tokens_in"] for turn in turns))
+        self.assertEqual(step["tokens_out"], sum(turn["tokens_out"] for turn in turns))
+        self.assertEqual(step["judgement"]["tokens"], {"input": 12, "output": 8})
+        self.assertEqual(run["judgement"]["tokens"], {"input": 12, "output": 8})
+
     def test_pipeline_passes_work_along(self):
         run = self.run_flow(self.flow("pipeline")["id"], "Write about tides")
         self.assertEqual([s["name"] for s in run["steps"]], ["Researcher", "Writer", "Editor"])

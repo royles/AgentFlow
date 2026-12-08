@@ -295,11 +295,99 @@ export function doing(step) {
   if (!activity) return { text: "Starting", detail: "", since: step.started_at, kind: "model" }
   if (activity.kind === "approval") return { text: "Waiting for an approval", detail: "", since: activity.since, kind: "approval" }
   if (activity.label === "self-review") return { text: "Checking its own answer", detail: "", since: activity.since, kind: "model" }
-  return { text: "Waiting for the model", detail: activity.label || "", since: activity.since, kind: "model" }
+  const progress = activity.progress || {}
+  const model = activity.label || ""
+  if (progress.queued) return { text: "Waiting for a turn with the model", detail: `${model} · ${progress.limit} calls at once (AGENTFLOW_MODEL_CONCURRENCY)`, since: activity.since, kind: "model" }
+  if (progress.retry) return { text: "Model busy, retrying", detail: `${model} · ${progress.reason}, retry ${progress.retry} of ${progress.of}`, since: activity.since, kind: "model" }
+  if (progress.tokens) {
+    const what = progress.thinking ? "Model thinking" : "Model writing"
+    return { text: what, detail: `${model} · ~${progress.tokens.toLocaleString()} tokens so far${progress.first_token_s != null ? `, first after ${progress.first_token_s}s` : ""}`, since: activity.since, kind: "model" }
+  }
+  return { text: "Waiting for the model", detail: progress.tokens === 0 ? `${model} · no reply yet` : model, since: activity.since, kind: "model" }
 }
 
 export function liveWork(run) {
   return (run.steps || []).map((step) => ({ step, now: doing(step) })).filter((item) => item.now)
+}
+
+export const count = (n) => {
+  const value = n || 0
+  return value >= 100000 ? `${Math.round(value / 1000)}k` : value >= 10000 ? `${(value / 1000).toFixed(1)}k` : value.toLocaleString()
+}
+
+// [sent, received] for one step. A running step has no totals yet, so they are added up from its finished model turns.
+export function stepTokens(step) {
+  const turns = step.thoughts?.timing?.model_turns || []
+  const fromTurns = turns.reduce((sum, turn) => [sum[0] + (turn.tokens_in || 0), sum[1] + (turn.tokens_out || 0)], [0, 0])
+  return step.status === "running" || (!step.tokens_in && !step.tokens_out) ? fromTurns : [step.tokens_in || 0, step.tokens_out || 0]
+}
+
+const judged = (judgement) => [judgement?.tokens?.input || 0, judgement?.tokens?.output || 0]
+
+// [sent, received] by the agents, and by the judge, for a whole run.
+export function runTokens(run) {
+  const steps = run.steps || []
+  const done = !["queued", "running", "waiting"].includes(run.status) && (run.tokens_in || run.tokens_out)
+  const agents = done ? [run.tokens_in || 0, run.tokens_out || 0] : steps.map(stepTokens).reduce((sum, item) => [sum[0] + item[0], sum[1] + item[1]], [0, 0])
+  const judge = [run.judgement, ...steps.map((step) => step.judgement)].map(judged).reduce((sum, item) => [sum[0] + item[0], sum[1] + item[1]], [0, 0])
+  return { agents, judge }
+}
+
+export function Tokens({ sent, received, label = "" }) {
+  if (!sent && !received) return null
+  return (
+    <span className="tokens" title={`${label ? `${label}: ` : ""}${(sent || 0).toLocaleString()} tokens sent to the model, ${(received || 0).toLocaleString()} received`}>
+      {label ? `${label} ` : ""}
+      {count(sent)} sent · {count(received)} received
+    </span>
+  )
+}
+
+// One row per model turn: how long it took, how long until the first token, and the tokens sent and received.
+export function ModelTurns({ timing, judgement }) {
+  const turns = timing?.model_turns || []
+  const judge = judged(judgement)
+  if (!turns.length && !judge[0]) return null
+  return (
+    <div className="model-turns">
+      {turns.length ? (
+        <p className="tiny muted">
+          Model {duration(timing.model_ms)} over {turns.length} turn{turns.length === 1 ? "" : "s"} · tools {duration(timing.tool_ms)}
+        </p>
+      ) : null}
+      {turns.length ? (
+        <table className="grid compact">
+          <thead>
+            <tr>
+              <th>Turn</th>
+              <th>Took</th>
+              <th title="Time until the model sent its first token: long waits here mean a busy server or a long prompt">First token</th>
+              <th>Sent</th>
+              <th>Received</th>
+              <th>Tool calls</th>
+            </tr>
+          </thead>
+          <tbody>
+            {turns.map((turn, index) => (
+              <tr key={index}>
+                <td>{turn.turn}</td>
+                <td>{duration(turn.ms)}</td>
+                <td>{turn.first_token_ms != null ? duration(turn.first_token_ms) : "–"}</td>
+                <td>{turn.tokens_in != null ? count(turn.tokens_in) : "–"}</td>
+                <td>{turn.tokens_out != null ? count(turn.tokens_out) : "–"}</td>
+                <td>{turn.tool_calls || "–"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      {judge[0] || judge[1] ? (
+        <p className="tiny muted">
+          <Tokens sent={judge[0]} received={judge[1]} label="Judge" />
+        </p>
+      ) : null}
+    </div>
+  )
 }
 
 export function Doing({ step, now: tick }) {

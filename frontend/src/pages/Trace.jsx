@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { ApprovalResult } from "../approvals"
-import { Doing, Icon, Picture, JudgementDetail, Status, Text, Verdict, duration, lasting, liveWork, useNow } from "../components"
+import { Doing, Icon, ModelTurns, Picture, JudgementDetail, Status, Text, Tokens, Verdict, duration, lasting, liveWork, count, runTokens, stepTokens, useNow } from "../components"
 
 const KIND_LABEL = { collaborator: "consulted", subflow: "sub-flow", checkpoint: "approval check" }
 
@@ -23,8 +23,9 @@ export default function Trace({ run, onClose }) {
           <h2>{run.flow_name}</h2>
           <p className="muted">
             <Status status={run.status} outcome={run.outcome} /> · {steps.length} step{steps.length === 1 ? "" : "s"} · {duration(run.elapsed_ms)}
-            {run.tokens_in || run.tokens_out ? ` · ${run.tokens_in + run.tokens_out} tokens` : ""} · v{run.flow_version}
+            {" "}· v{run.flow_version}
           </p>
+          <RunTokens run={run} />
         </div>
         <div className="row">
           {onClose ? (
@@ -76,6 +77,22 @@ export default function Trace({ run, onClose }) {
   )
 }
 
+function RunTokens({ run }) {
+  const { agents, judge } = runTokens(run)
+  if (!agents[0] && !agents[1] && !judge[0]) return null
+  return (
+    <p className="tiny muted run-tokens">
+      <Tokens sent={agents[0]} received={agents[1]} label="Agents" />
+      {judge[0] || judge[1] ? (
+        <>
+          {" · "}
+          <Tokens sent={judge[0]} received={judge[1]} label="Judge" />
+        </>
+      ) : null}
+    </p>
+  )
+}
+
 function RunVerdict({ run }) {
   const judgement = run.judgement
   if (!judgement) return null
@@ -112,6 +129,11 @@ function StepCard({ step, childrenOf, now }) {
         <span className="step-meta">
           {step.status === "running" ? <span className="status running">working</span> : null}
           {step.status === "failed" || step.status === "cancelled" ? <Status status={step.status} /> : null}
+          {stepTokens(step)[0] || stepTokens(step)[1] ? (
+            <small className="tokens" title={`${stepTokens(step)[0].toLocaleString()} tokens sent, ${stepTokens(step)[1].toLocaleString()} received`}>
+              {count(stepTokens(step)[0])} / {count(stepTokens(step)[1])}
+            </small>
+          ) : null}
           {step.finished_at ? <small>{duration(step.finished_at - step.started_at)}</small> : null}
           <Verdict judgement={step.judgement} compact />
         </span>
@@ -129,12 +151,7 @@ function StepCard({ step, childrenOf, now }) {
               <Doing step={step} now={now} />
             </p>
           ) : null}
-          {step.thoughts?.timing && step.status !== "running" && step.thoughts.timing.model_turns?.length ? (
-            <p className="tiny muted">
-              Model {duration(step.thoughts.timing.model_ms)} over {step.thoughts.timing.model_turns.length} turn
-              {step.thoughts.timing.model_turns.length === 1 ? "" : "s"} · tools {duration(step.thoughts.timing.tool_ms)}
-            </p>
-          ) : null}
+          <ModelTurns timing={step.thoughts?.timing} judgement={step.judgement} />
           {calls.length ? (
             <div className="calls">
               {calls.map((call, index) => (

@@ -158,17 +158,19 @@ def judge_step(cfg: dict, goal: str, request: str, agent: dict, output: str, too
         goal=_clip(goal) or "(no goal set: use the original request)", request=_clip(request), name=agent.get("name", ""),
         role=agent.get("role", ""), instructions=_clip(agent.get("instructions", "")), actions=_actions(tool_calls), output=_clip(output),
     )
-    result = _scores(models.parse_json(models.generate(cfg, prompt, "judge")), STEP_DIMENSIONS)
-    return {**result, "judge_model": models.model_name(cfg, "judge"), "judged_at": db.now_ms()}
+    text, usage = models.ask(cfg, prompt, "judge")
+    result = _scores(models.parse_json(text), STEP_DIMENSIONS)
+    return {**result, "judge_model": models.model_name(cfg, "judge"), "judged_at": db.now_ms(), "tokens": usage}
 
 
 def judge_run(cfg: dict, goal: str, request: str, output: str, decisions: str = "") -> dict:
     cfg = _cfg_for_judging(cfg)
     block = f"\n<human_decisions>\n{_clip(decisions)}\n</human_decisions>\n" if decisions else ""
     prompt = _RUN.format(goal=_clip(goal) or "(no goal set: use the original request)", request=_clip(request), output=_clip(output), decisions=block)
-    result = _scores(models.parse_json(models.generate(cfg, prompt, "judge")), RUN_DIMENSIONS)
+    text, usage = models.ask(cfg, prompt, "judge")
+    result = _scores(models.parse_json(text), RUN_DIMENSIONS)
     result.pop("feedback", None)
-    return {**result, "judge_model": models.model_name(cfg, "judge"), "judged_at": db.now_ms()}
+    return {**result, "judge_model": models.model_name(cfg, "judge"), "judged_at": db.now_ms(), "tokens": usage}
 
 
 def failure(exc: Exception, cfg: dict) -> dict:

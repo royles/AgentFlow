@@ -19,6 +19,7 @@ import re
 import sys
 
 from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
 
 app = FastAPI()
 calls: list[dict] = []
@@ -67,6 +68,40 @@ def _reply(body: dict, content: str | None = None, tool_calls: list | None = Non
 async def chat(request: Request):
     body = await request.json()
     calls.append({"auth": request.headers.get("authorization"), "body": body})
+    reply = await _answer(body)
+    if body.get("stream"):
+        return StreamingResponse(_chunks(reply, body), media_type="text/event-stream")
+    return reply
+
+
+async def _chunks(reply: dict, body: dict):
+    """The same reply as server-sent events, in small pieces, the way a streaming server sends it."""
+    message = reply["choices"][0]["message"]
+
+    def event(delta: dict, finish: str | None = None) -> str:
+        chunk = {"id": reply["id"], "object": "chat.completion.chunk", "created": 0, "model": reply["model"],
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        return f"data: {json.dumps(chunk)}\n\n"
+
+    yield event({"role": "assistant"})
+    reasoning = message.get("reasoning_content") or ""
+    for start in range(0, len(reasoning), 8):
+        yield event({"reasoning_content": reasoning[start:start + 8]})
+    content = message.get("content") or ""
+    for start in range(0, len(content), 8):
+        yield event({"content": content[start:start + 8]})
+    for index, call in enumerate(message.get("tool_calls") or []):
+        arguments = call["function"]["arguments"]
+        yield event({"tool_calls": [{"index": index, "id": call["id"], "type": "function", "function": {"name": call["function"]["name"], "arguments": ""}}]})
+        for start in range(0, len(arguments), 10):
+            yield event({"tool_calls": [{"index": index, "function": {"arguments": arguments[start:start + 10]}}]})
+    yield event({}, reply["choices"][0]["finish_reason"])
+    if (body.get("stream_options") or {}).get("include_usage"):
+        yield f"data: {json.dumps({'id': reply['id'], 'object': 'chat.completion.chunk', 'created': 0, 'model': reply['model'], 'choices': [], 'usage': reply['usage']})}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+async def _answer(body: dict) -> dict:
     messages = body.get("messages", [])
     system = next((_text(m["content"]) for m in messages if m["role"] == "system"), "")
     user = "\n".join(_text(m.get("content")) for m in messages if m["role"] == "user")

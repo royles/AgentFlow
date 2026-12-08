@@ -1,0 +1,113 @@
+"""Calls to OpenAI-compatible models: streaming, progress, retries when busy, no retry after a timeout, extra request fields."""
+
+import asyncio
+import json
+import os
+import unittest
+from unittest import mock
+
+from backend import openai_compat
+from backend.errors import BadRequest
+from tests import fake_openai
+from tests.helpers import Server
+
+TOOLS = [{"name": "notes_write", "description": "Write a note", "parameters": {"type": "object", "properties": {"key": {"type": "string"}, "value": {"type": "string"}}}}]
+
+
+class Model:
+    """In front of the fake model: refuses the first `busy` calls with 429, waits `delay` seconds, or streams slowly."""
+
+    def __init__(self):
+        self.busy, self.delay, self.trickle, self.seen = 0, 0.0, 0.0, []
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await fake_openai.app(scope, receive, send)
+        self.seen.append(scope["path"])
+        if self.busy:
+            self.busy -= 1
+            await send({"type": "http.response.start", "status": 429, "headers": [(b"content-type", b"application/json"), (b"retry-after", b"0.1")]})
+            await send({"type": "http.response.body", "body": json.dumps({"error": {"message": "Too many requests", "type": "rate_limit"}}).encode()})
+            return
+        await asyncio.sleep(self.delay)
+        if not self.trickle:
+            return await fake_openai.app(scope, receive, send)
+
+        async def slow_send(message):
+            if message["type"] == "http.response.body" and message.get("body"):
+                await asyncio.sleep(self.trickle)
+            await send(message)
+
+        await fake_openai.app(scope, receive, slow_send)
+
+
+class ModelCallTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.model = Model()
+        cls.server = Server(cls.model).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def setUp(self):
+        self.model.busy, self.model.delay, self.model.trickle, self.model.seen = 0, 0.0, 0.0, []
+        openai_compat._clients.clear()
+        fake_openai.calls.clear()
+        self.creds = {"base_url": self.server.url + "/v1", "api_key": "k"}
+
+    def chat(self, prompt="Plan the day", tools=None, **options):
+        return openai_compat.chat(self.creds, "m", "You are Planner, one agent in a flow.", [{"role": "user", "content": prompt}], tools or [], options)
+
+    def test_a_streamed_reply_is_put_back_together_with_its_tool_calls_and_thinking(self):
+        reply = self.chat(tools=TOOLS, thinking={"effort": "low"})
+        self.assertTrue(fake_openai.calls[-1]["body"]["stream"])
+        self.assertEqual(reply["tool_calls"][0]["name"], "notes_write")
+        self.assertEqual(reply["tool_calls"][0]["arguments"]["key"], "finding")
+        self.assertIn("Thinking at low effort", reply["thinking"][0])
+        self.assertEqual(reply["usage"]["output"], 8)
+        self.assertIn("first_token_ms", reply["timing"])
+
+    def test_without_streaming_the_reply_is_the_same(self):
+        with mock.patch.object(openai_compat, "model_stream", return_value=False):
+            reply = self.chat(tools=TOOLS)
+        self.assertNotIn("stream", fake_openai.calls[-1]["body"])
+        self.assertEqual(reply["tool_calls"][0]["name"], "notes_write")
+
+    def test_busy_replies_are_retried_and_reported(self):
+        self.model.busy = 2
+        seen = []
+        reply = self.chat(progress=seen.append)
+        self.assertIn("Planner", reply["text"])
+        self.assertEqual([item["retry"] for item in seen if "retry" in item], [1, 2])
+        self.assertEqual(seen[0]["reason"], "HTTP 429")
+
+    def test_still_busy_after_every_retry_fails_with_a_clear_message(self):
+        self.model.busy = 10
+        with mock.patch.object(openai_compat, "model_retries", return_value=1), self.assertRaises(BadRequest) as caught:
+            self.chat()
+        self.assertIn("after 1 retries", str(caught.exception))
+
+    def test_a_call_that_times_out_is_not_asked_again(self):
+        self.model.delay = 3
+        with mock.patch.object(openai_compat, "model_timeout_seconds", return_value=1), self.assertRaises(BadRequest) as caught:
+            self.chat()
+        self.assertIn("sent nothing for 1 s", str(caught.exception))
+        self.assertEqual(len(self.model.seen), 1)
+
+    def test_a_slow_stream_reports_tokens_so_far(self):
+        self.model.trickle = 0.15
+        seen = []
+        with mock.patch.object(openai_compat, "PROGRESS_EVERY", 0.2):
+            self.chat(progress=seen.append)
+        self.assertTrue(any(item.get("tokens") for item in seen), seen)
+
+    def test_extra_request_fields_are_sent(self):
+        with mock.patch.dict(os.environ, {"AGENTFLOW_OPENAI_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}'}):
+            self.chat()
+        self.assertEqual(fake_openai.calls[-1]["body"]["chat_template_kwargs"], {"enable_thinking": False})
+
+
+if __name__ == "__main__":
+    unittest.main()
