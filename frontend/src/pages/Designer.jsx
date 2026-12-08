@@ -1203,7 +1203,7 @@ function AskFirst({ data, others, catalog, flowTools, onChange }) {
     annotations.destructiveHint ? "Hard to undo" : annotations.readOnlyHint ? (annotations.openWorldHint ? "Reads from outside" : "Read only") : annotations.openWorldHint ? "Reaches outside" : "Changes something"
   for (const ref of data.tools) {
     const builtin = catalog.builtin.find((item) => item.ref === ref)
-    if (builtin) rows.push({ ref, label: builtin.title || builtin.name, hint: note(builtin.annotations), quiet: Boolean(builtin.annotations?.readOnlyHint) })
+    if (builtin) rows.push({ ref, label: builtin.title || builtin.name, hint: builtin.always_ask ? "Always asks first, and cannot be allowed for later" : note(builtin.annotations), quiet: Boolean(builtin.annotations?.readOnlyHint), always: Boolean(builtin.always_ask) })
     else if (ref.startsWith("mcp:")) rows.push({ ref, label: mcpName(ref, names), hint: ref.includes("/") ? "Tool on an MCP server" : "Every tool on this MCP server" })
     else if (ref.startsWith("flow:")) rows.push({ ref, label: flowTools.find((item) => item.ref === ref)?.name || "Another flow", hint: "Runs another flow" })
   }
@@ -1231,7 +1231,7 @@ function AskFirst({ data, others, catalog, flowTools, onChange }) {
       <div className="ask-rows">
         {rows.map((row) => (
           <label key={row.ref} className={`check ask-row${row.quiet ? " quiet" : ""}`}>
-            <input type="checkbox" checked={asked.includes(row.ref)} onChange={() => flip(row.ref)} />
+            <input type="checkbox" checked={row.always || asked.includes(row.ref)} disabled={row.always} onChange={() => flip(row.ref)} />
             <span>
               {row.label}
               <small>{row.hint}</small>

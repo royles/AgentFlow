@@ -127,6 +127,8 @@ export const api = {
   confirmChannel: (channel, code) => request(`/api/notify/prefs/${channel}/confirm`, json("POST", { code })),
   testChannel: (channel) => request(`/api/notify/prefs/${channel}/test`, { method: "POST" }),
   saveNotifySettings: (payload) => request("/api/notify/settings", json("PUT", payload)),
+  getSearchSettings: () => request("/api/search/settings"),
+  saveSearchSettings: (payload) => request("/api/search/settings", json("PUT", payload)),
   getDelivery: () => request("/api/notify/delivery"),
   saveDelivery: (payload) => request("/api/notify/delivery", json("PUT", payload)),
 

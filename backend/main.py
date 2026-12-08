@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, approvals, builtin_tools, db, designer, executor, flow_service, flows, mcp_servers, media, model_settings, model_test, models, notify, questions, runs, runslots, schedules, security, settings, templates, transfer, versions,
+    accesslog, approvals, builtin_tools, db, designer, executor, flow_service, flows, mcp_servers, media, model_settings, model_test, models, notify, questions, runs, runslots, schedules, search_settings, security, settings, templates, transfer, versions,
 )
 from backend.errors import BadRequest, Busy, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
@@ -268,6 +268,17 @@ def get_models() -> dict:
 @app.put("/api/models")
 def put_models(payload: dict) -> dict:
     return _call(lambda: model_settings.save_update(payload))
+
+
+@app.get("/api/search/settings")
+def get_search_settings() -> dict:
+    """Admin: whether a web search key is set. The key is never returned."""
+    return search_settings.public()
+
+
+@app.put("/api/search/settings")
+def put_search_settings(payload: dict) -> dict:
+    return _call(lambda: search_settings.save_update(payload))
 
 
 @app.post("/api/models/test")

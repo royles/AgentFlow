@@ -60,10 +60,14 @@ export default function Access({ user }) {
         <>
           <Tokens user={user} />
           {user.roles.includes("admin") ? <Users me={user.username} /> : null}
+          {user.roles.includes("admin") ? <WebSearch /> : null}
           <Password />
         </>
       ) : (
-        <p className="banner">Sign-in is turned off (AGENTFLOW_AUTH=off), so there are no users or tokens.</p>
+        <>
+          <p className="banner">Sign-in is turned off (AGENTFLOW_AUTH=off), so there are no users or tokens.</p>
+          <WebSearch />
+        </>
       )}
     </main>
   )
@@ -346,6 +350,71 @@ function Users({ me }) {
             <Icon name="plus" /> Add user
           </button>
         </div>
+      </form>
+    </Fold>
+  )
+}
+
+const SEARCH_SOURCE = { saved: "A key is saved.", environment: "A key is set by AGENTFLOW_SERPAPI_KEY." }
+
+function WebSearch() {
+  const [state, setState] = useState(null)
+  const [key, setKey] = useState("")
+  const [message, setMessage] = useState("")
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    api.getSearchSettings().then(setState).catch((err) => setError(err.message))
+  }, [])
+
+  async function save(payload, done) {
+    setError("")
+    setMessage("")
+    try {
+      setState(await api.saveSearchSettings(payload))
+      setKey("")
+      setMessage(done)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  return (
+    <Fold id="web-search" title="Web search" meta={state ? (state.api_key_set ? "key set" : "no key") : ""}>
+      <p className="hint">
+        The web_search tool uses <a href="https://serpapi.com" target="_blank" rel="noreferrer">SerpApi</a>. Agents given the tool can search the web; every search counts against your SerpApi plan.
+        The key is stored on the server and is never shown again once saved.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (key.trim()) save({ api_key: key }, "Key saved.")
+        }}
+      >
+        <div className="form-grid">
+          <Field label="SerpApi key" hint={state ? SEARCH_SOURCE[state.source] || "No key is set, so agents that use web_search get an error." : ""}>
+            <input
+              type="password"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder={state?.api_key_set ? "Key set. Type a new one to replace it." : "Paste your key"}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </Field>
+        </div>
+        <div className="form-foot">
+          {state?.source === "saved" ? (
+            <button type="button" className="secondary" onClick={() => window.confirm("Remove the saved key?") && save({ clear: true }, "Key removed.")}>
+              Remove key
+            </button>
+          ) : null}
+          <button type="submit" disabled={!key.trim()}>
+            {state?.api_key_set ? "Replace key" : "Save key"}
+          </button>
+        </div>
+        {message ? <p className="hint">{message}</p> : null}
+        {error ? <p className="banner">{error}</p> : null}
       </form>
     </Fold>
   )

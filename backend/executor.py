@@ -69,6 +69,7 @@ class RunContext:
         self.limit = run_timeout_seconds()
         # Set when whoever is waiting on this run stops waiting, as a parent run does for its sub-flow when it is stopped.
         self.abandoned = models.abandoned.get()
+        self.searches = 0
         self._results: list[str] = []
         self._pages: list[str] = []
         self._spec_text = " ".join([self.goal, *[str(node.get("data", {}).get("instructions", "")) for node in self.spec.get("nodes", [])]])
@@ -900,7 +901,7 @@ def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: d
                                "To show one inline in your answer, write ![short description](media:ID).]")
         record["error"] = result.startswith("Error:")
         if tool.source in ("mcp", "builtin"):
-            ctx.remember(result, page=tool.name == "http_fetch" and not record["error"])
+            ctx.remember(result, page=tool.name in ("http_fetch", "web_search") and not record["error"])
     except Cancelled:
         raise
     except Exception as exc:

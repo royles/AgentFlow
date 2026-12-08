@@ -96,6 +96,16 @@ def fetch_allowed_hosts() -> list[str]:
     return [item.strip().lower() for item in env("FETCH_ALLOW").split(",") if item.strip()]
 
 
+def search_max_per_run() -> int:
+    """Web searches one run may make. Each one is limited and billed by SerpApi."""
+    return env_int("SEARCH_MAX_PER_RUN", 5, 1, 100)
+
+
+def search_max_per_hour() -> int:
+    """Web searches the whole app may make in an hour. 0 means no limit."""
+    return env_int("SEARCH_MAX_PER_HOUR", 100, 0, 100_000)
+
+
 def notify_listeners() -> bool:
     """Send notifications and read replies from email, Slack and SMS in the background."""
     return env_flag("NOTIFY_LISTENERS", True)

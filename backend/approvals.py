@@ -66,7 +66,7 @@ class Verdict:
 # --- which calls ask -------------------------------------------------------------------------
 
 def needs_approval(node: dict, tool) -> bool:
-    if tool.source == "checkpoint":
+    if tool.source == "checkpoint" or getattr(tool, "always_ask", False):
         return True
     asked = (node["data"].get("approval") or {}).get("tools") or []
     if not asked:
@@ -92,8 +92,10 @@ def impact_of(tool) -> str:
     return "external" if hints.get("openWorldHint") else "write"
 
 
-def grant_scopes(impact: str) -> list[str]:
-    """What a person may allow for later: destructive actions only ever this exact action."""
+def grant_scopes(impact: str, tool=None) -> list[str]:
+    """What a person may allow for later: destructive actions only ever this exact action, and a tool that always asks nothing."""
+    if getattr(tool, "always_ask", False):
+        return []
     if impact == "destructive":
         return ["exact"]
     scopes = ["tool", "exact"]
@@ -125,6 +127,11 @@ def describe(tool, args: dict, node: dict, ctx) -> str:
         return f"{who} wants to ask the agent {target}: {_clip(args.get('request', ''), 300)}"
     if tool.source == "flow":
         return f"{who} wants to run the flow {title}: {_clip(args.get('input', ''), 300)}"
+    if tool.name == "web_search":
+        from backend.builtin_tools import search_text
+
+        return (f"{who} wants to search the web. This exact text will be sent to SerpApi, an outside service with limits: \u201c{search_text(args)}\u201d. "
+                "Check it holds nothing private or secret.")
     shown = "; ".join(f"{key}: {_clip(_plain(value), 120)}" for key, value in list(args.items())[:6])
     return f"{who} wants to use {title}" + (f" with {shown}" if shown else "")
 
@@ -257,7 +264,7 @@ def gate(ctx, node: dict, step_id: str, by_name: dict, calls: list[dict], agent_
     chosen = []
     for call in calls:
         tool = by_name.get(call["name"])
-        if tool is not None and needs_approval(node, tool):
+        if tool is not None and needs_approval(node, tool) and not (getattr(tool, "screen", None) and tool.screen(call["arguments"] if isinstance(call["arguments"], dict) else {})):
             chosen.append((call, tool, call["arguments"] if isinstance(call["arguments"], dict) else {}))
     if not chosen:
         return {}
@@ -270,7 +277,7 @@ def gate(ctx, node: dict, step_id: str, by_name: dict, calls: list[dict], agent_
         if cached is not None:
             results[call["id"]] = Verdict(cached.proceed, args, cached.message, cached.declined, {**cached.record, "reused": True})
             continue
-        auto = _auto_accept(ctx, node, step_id, tool, args, root, agent_text)
+        auto = None if getattr(tool, "always_ask", False) else _auto_accept(ctx, node, step_id, tool, args, root, agent_text)
         if auto is not None:
             results[call["id"]] = auto
             continue
@@ -300,7 +307,7 @@ def gate(ctx, node: dict, step_id: str, by_name: dict, calls: list[dict], agent_
                 conn, id=approval_id, group_id=group, run_id=ctx.run_id, root_run_id=root, step_id=step_id, flow_id=ctx.flow_id, flow_name=ctx.flow_name,
                 node_id=node["id"], agent=node["data"]["name"], tool_ref=tool.ref, tool_name=tool.title or tool.name,
                 arguments=db.dumps(_redact(args, ctx.cfg)), summary=_redact(describe(tool, args, node, ctx), ctx.cfg),
-                agent_note=_clip(agent_text.strip(), 600), impact=impact, grant_scopes=db.dumps(grant_scopes(impact)), username=ctx.username,
+                agent_note=_clip(agent_text.strip(), 600), impact=impact, grant_scopes=db.dumps(grant_scopes(impact, tool)), username=ctx.username,
                 source=info.get("source", ""), status="pending", revision=revision, created_at=stamp, expires_at=expires,
             )
     run_ids = {ctx.run_id, root}

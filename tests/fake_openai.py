@@ -141,6 +141,9 @@ async def _answer(body: dict) -> dict:
                 {"assumption": "Figures are for 2026."}]})])
         if "ask_user" in tools and "[ask]" in original:
             return _reply(body, None, [("ask_user", {"question": "Which format?", "choices": ["PDF", "Slides"]})])
+        searching = re.search(r"\[search: (.*?)\]", original)
+        if "web_search" in tools and searching:
+            return _reply(body, None, [("web_search", {"query": searching.group(1)})])
         asks = [name for name in tools if name.startswith("ask_") and name != "ask_user"]
         if asks:
             return _reply(body, None, [(name, {"request": f"Help with: {original[:200]}"}) for name in asks])

@@ -64,6 +64,18 @@ environment_variables:
     default: ""
     description: 'JSON merged into every OpenAI-compatible request, for example {"chat_template_kwargs": {"enable_thinking": false}} to turn reasoning off for Nemotron or Qwen3 on vLLM or NIM.'
     required: false
+  AGENTFLOW_SERPAPI_KEY:
+    default: ""
+    description: Optional SerpApi key for the web_search tool. An admin can save one on the Access page instead, which takes priority.
+    required: false
+  AGENTFLOW_SEARCH_MAX_PER_RUN:
+    default: "5"
+    description: Web searches one run may make. Every search is also confirmed by a person first.
+    required: false
+  AGENTFLOW_SEARCH_MAX_PER_HOUR:
+    default: "100"
+    description: Web searches the whole app may make in an hour, to stay within the SerpApi plan. 0 means no limit.
+    required: false
   AGENTFLOW_SCHEDULER:
     default: "on"
     description: Run scheduled flows. Set off on a second instance that shares the data directory.

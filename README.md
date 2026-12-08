@@ -241,7 +241,8 @@ Over the API a run returns `pending_questions`; answer with `POST /api/questions
 
 Agents are told never to make up web addresses or put data in one. This is also enforced, because a link such as a chart-image URL with the numbers in its query string sends that data to a third party:
 
-- `http_fetch` opens only an address the user wrote, one found on a page already read in the run, or a host on `AGENTFLOW_FETCH_ALLOW` (comma separated; a leading dot allows subdomains).
+- `web_search` searches Google through SerpApi. SerpApi is limited and billed, so every search waits for a person to accept it, whatever the agent's settings, and cannot be allowed for later. The confirmation shows the exact words that will be sent, and Review lets the person change them. Queries that look like they hold an email address, phone or card number, key, token, password, IP address or a saved secret are refused before anyone is asked. A run may make `AGENTFLOW_SEARCH_MAX_PER_RUN` searches (5) and the app `AGENTFLOW_SEARCH_MAX_PER_HOUR` (100, 0 for no limit); a repeat of the same search within an hour is answered from memory. An admin saves the key on the Access page (or sets `AGENTFLOW_SERPAPI_KEY` as a project secret); the key is kept in the data directory with owner-only permissions and is never returned by the API or shown again. Addresses in search results can then be opened with `http_fetch`.
+- `http_fetch` opens only an address the user wrote, one found on a page already read in the run (including search results), or a host on `AGENTFLOW_FETCH_ALLOW` (comma separated; a leading dot allows subdomains).
 - A tool call whose arguments hold an address that no person or tool supplied is refused.
 - In agent output, addresses that nobody supplied, that carry data in the query, or that point to chart and image renderers are replaced by `[link removed]`, and the trace says so.
 
