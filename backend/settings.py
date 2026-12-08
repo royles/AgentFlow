@@ -38,6 +38,16 @@ def run_workers() -> int:
     return env_int("RUN_WORKERS", 4, 1, 64)
 
 
+def model_concurrency() -> int:
+    """Calls in flight at once to one model at one endpoint, shared by every run and the judge. 0 means no limit."""
+    return env_int("MODEL_CONCURRENCY", 16, 0, 10_000)
+
+
+def judge_workers() -> int:
+    """Judgements made at once. Each run asks for several, so by default this keeps pace with the run workers."""
+    return env_int("JUDGE_WORKERS", max(3, run_workers()), 1, 256)
+
+
 def max_agent_steps() -> int:
     """Upper bound on model calls one agent may make in a single step (tool-calling turns)."""
     return env_int("MAX_AGENT_STEPS", 8, 1, 50)

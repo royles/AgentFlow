@@ -16,6 +16,7 @@ CONSENT_NOTE = "It will run the flows you can run, and its runs will be recorded
 _WRITE = {"POST", "PUT", "PATCH", "DELETE"}
 ADMIN_ROUTES = [
     ({"PUT"}, re.compile(r"^/api/peers$")),
+    ({"GET"}, re.compile(r"^/api/capacity$")),
     ({"PUT", "POST"}, re.compile(r"^/api/models(/test)?$")),
     ({"POST", "PUT", "PATCH", "DELETE"}, re.compile(r"^/api/mcp-servers(/.*)?$")),
     ({"GET", *_WRITE}, re.compile(r"^/api/auth/users(/.*)?$")),

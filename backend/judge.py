@@ -22,11 +22,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from backend import db, model_settings, models
 from backend.errors import BadRequest
+from backend.settings import judge_workers
 
 log = logging.getLogger("agentflow")
 
 MAX_FIELD = 8000
-_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="judge")
+_pool = ThreadPoolExecutor(max_workers=judge_workers(), thread_name_prefix="judge")
 
 STEP_DIMENSIONS = ("goal_alignment", "intent_fidelity", "role_adherence", "quality")
 RUN_DIMENSIONS = ("fulfilment", "intent_fidelity", "goal_alignment")

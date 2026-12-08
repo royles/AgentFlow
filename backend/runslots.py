@@ -10,7 +10,7 @@ import contextvars
 import threading
 import time
 
-from backend.settings import run_workers
+from backend.settings import env_int, run_workers
 
 # The top-level run that the current work belongs to. Sub-flows and collaborators keep their parent's.
 root_run: contextvars.ContextVar[str] = contextvars.ContextVar("root_run", default="")
@@ -25,7 +25,9 @@ _wait_total: dict[str, float] = {}
 
 
 def pool_size() -> int:
-    return max(8, run_workers() * 4)
+    """Threads for runs. A run waiting for a person keeps its thread while it gives its slot up, so there must be many more threads than
+    slots, or a few dozen unanswered approvals would leave free slots that no run can reach. Idle threads cost little."""
+    return max(run_workers() + 8, env_int("RUN_THREADS", max(64, run_workers() * 8), 8, 4096))
 
 
 def enter(run_id: str) -> None:
@@ -82,3 +84,9 @@ def waited_seconds(run_id: str) -> float:
     with _lock:
         started = _wait_started.get(run_id)
         return _wait_total.get(run_id, 0.0) + (time.monotonic() - started if started is not None else 0.0)
+
+
+def stats() -> dict:
+    """Slots in use now: runs working, and runs that gave their slot up while a person answers."""
+    with _lock:
+        return {"slots": run_workers(), "working": len(_holding), "waiting_for_person": len(_released)}

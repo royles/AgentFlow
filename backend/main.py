@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
-    accesslog, approvals, builtin_tools, db, designer, executor, flow_service, flows, mcp_servers, media, model_settings, model_test, notify, questions, runs, schedules, security, templates, transfer, versions,
+    accesslog, approvals, builtin_tools, db, designer, executor, flow_service, flows, mcp_servers, media, model_settings, model_test, models, notify, questions, runs, runslots, schedules, security, settings, templates, transfer, versions,
 )
 from backend.errors import BadRequest, Busy, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
@@ -179,6 +179,23 @@ def health() -> JSONResponse:
         database = "error"
     body = {"status": "ok" if database == "ok" else "degraded", "database": database, "mcp_path": "/mcp", "scheduler": scheduler_enabled()}
     return JSONResponse(body, status_code=200 if database == "ok" else 503)
+
+
+@app.get("/api/capacity")
+def capacity() -> dict:
+    """Admin: how busy the run workers and models are right now, and the limits that apply."""
+    with db.connection() as conn:
+        counts = {row[0]: row[1] for row in conn.execute("SELECT status, COUNT(*) FROM runs WHERE status IN ('queued', 'running', 'waiting') GROUP BY status")}
+    return {
+        "runs": {status: counts.get(status, 0) for status in ("queued", "running", "waiting")},
+        "slots": runslots.stats(),
+        "models": models.usage(),
+        "limits": {
+            "run_workers": settings.run_workers(), "run_threads": runslots.pool_size(), "judge_workers": settings.judge_workers(),
+            "model_concurrency": settings.model_concurrency(), "max_queued_runs": settings.max_queued_runs(),
+            "max_active_runs_per_user": settings.max_active_runs_per_user(), "run_timeout_minutes": settings.run_timeout_seconds() // 60,
+        },
+    }
 
 
 @app.get("/.well-known/flow-service.json", include_in_schema=False)
