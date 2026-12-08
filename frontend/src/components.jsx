@@ -390,15 +390,30 @@ export function ModelTurns({ timing, judgement }) {
   )
 }
 
+// Bring a question or approval into view: the whole card when it fits, otherwise its top.
+export function reveal(element) {
+  if (!element) return
+  const tall = element.getBoundingClientRect().height > window.innerHeight * 0.8
+  element.scrollIntoView({ block: tall ? "start" : "nearest", behavior: "smooth" })
+}
+
+export const revealPrompt = () => reveal(document.querySelector("[data-prompt]"))
+
 export function Doing({ step, now: tick }) {
   const item = doing(step)
   if (!item) return null
+  const asking = item.kind === "approval" || item.text === "Waiting for your answer"
   return (
     <span className={`doing ${item.kind}`}>
       <span className="doing-dot" />
       <strong>{item.text}</strong>
       {item.detail ? <code>{item.detail}</code> : null}
       {item.since ? <small>{lasting(tick - item.since)}</small> : null}
+      {asking && document.querySelector("[data-prompt]") ? (
+        <button type="button" className="small" onClick={revealPrompt}>
+          Show it
+        </button>
+      ) : null}
     </span>
   )
 }

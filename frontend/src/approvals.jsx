@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { api } from "./api"
-import { Icon } from "./components"
+import { Icon, reveal } from "./components"
 
 export const IMPACT = {
   read: { label: "Reads data", tone: "" },
@@ -205,8 +205,23 @@ export function ApprovalCard({ approval, onDecided, context }) {
   )
 }
 
+// Scroll the list into view when a prompt appears, so a waiting run is never waiting on something off screen.
+function useReveal(ids) {
+  const ref = useRef(null)
+  const seen = useRef("")
+  const key = ids.join(",")
+  useEffect(() => {
+    if (!key || key === seen.current) return
+    seen.current = key
+    const timer = setTimeout(() => reveal(ref.current), 60)
+    return () => clearTimeout(timer)
+  }, [key])
+  return ref
+}
+
 // Several actions asked for in one turn are one request, shown together.
 export function ApprovalList({ approvals, onDecided, context }) {
+  const ref = useReveal(approvals.map((item) => item.id))
   const groups = []
   for (const item of approvals) {
     const last = groups.at(-1)
@@ -214,7 +229,7 @@ export function ApprovalList({ approvals, onDecided, context }) {
     else groups.push([item])
   }
   return (
-    <div className="approval-list" aria-live="polite">
+    <div className="approval-list" aria-live="polite" ref={ref} data-prompt={approvals.length ? "" : undefined}>
       {groups.map((group) => (
         <div key={group[0].group_id} className="approval-group">
           {group.length > 1 ? <p className="approval-count">{group.length} actions need your answer</p> : null}
@@ -242,8 +257,9 @@ export function ApprovalResult({ call }) {
 }
 
 export function QuestionList({ questions, onAnswered }) {
+  const ref = useReveal(questions.map((item) => item.id))
   return (
-    <div className="approval-list question-list" aria-live="polite">
+    <div className="approval-list question-list" aria-live="polite" ref={ref} data-prompt={questions.length ? "" : undefined}>
       {questions.map((item) => (
         <QuestionCard key={item.id} item={item} onAnswered={onAnswered} />
       ))}
