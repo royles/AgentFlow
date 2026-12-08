@@ -4,7 +4,10 @@ Runs belong to the user who started them (for a schedule, its owner). A user
 sees their own runs; admins see every run.
 """
 
+import asyncio
 import time
+
+from starlette.concurrency import run_in_threadpool
 
 from backend import approvals, db, executor, flows, questions, runslots, security
 from backend.errors import BadRequest, NotFound
@@ -156,7 +159,8 @@ def live() -> dict:
 
 
 def start(flow_ref: str, payload: dict, source: str) -> dict:
-    """Start a run. With wait, block until it finishes (up to `timeout` seconds) and return it."""
+    """Start a run. With wait, block until it finishes (up to `timeout` seconds) and return it. Request handlers use
+    `start_and_wait` instead, which waits without holding a server thread."""
     flow = flows.get_flow(flow_ref)
     executor.check_channel(flow, source)
     text = str(payload.get("input") or "")
@@ -166,17 +170,35 @@ def start(flow_ref: str, payload: dict, source: str) -> dict:
     run = executor.create_run(flow, text, source, conversation_id)
     executor.submit(run["id"])
     if payload.get("wait"):
-        try:
-            timeout = max(1, min(int(payload.get("timeout") or 300), 900))
-        except (TypeError, ValueError):
-            timeout = 300
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + _wait_seconds(payload)
         while time.monotonic() < deadline and _status(run["id"]) in ("queued", "running"):
             time.sleep(0.2)
         if payload.get("wait_for_judge"):
             while time.monotonic() < deadline and _judging(get_run(run["id"])):
                 time.sleep(0.3)
     return get_run(run["id"])
+
+
+def _wait_seconds(payload: dict) -> int:
+    try:
+        return max(1, min(int(payload.get("timeout") or 300), 900))
+    except (TypeError, ValueError):
+        return 300
+
+
+async def start_and_wait(flow_ref: str, payload: dict, source: str) -> dict:
+    """Start a run and, with wait, return when it finishes. The wait is on the event loop, not a server thread: the threads
+    are shared by every request, so callers waiting on runs that take minutes would otherwise leave none for the pages."""
+    run = await run_in_threadpool(start, flow_ref, {**payload, "wait": False}, source)
+    if not payload.get("wait"):
+        return run
+    deadline = time.monotonic() + _wait_seconds(payload)
+    while time.monotonic() < deadline and await run_in_threadpool(_status, run["id"]) in ("queued", "running"):
+        await asyncio.sleep(0.25)
+    if payload.get("wait_for_judge"):
+        while time.monotonic() < deadline and _judging(await run_in_threadpool(get_run, run["id"])):
+            await asyncio.sleep(0.3)
+    return await run_in_threadpool(get_run, run["id"])
 
 
 def _status(run_id: str) -> str:

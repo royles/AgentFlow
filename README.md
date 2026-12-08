@@ -152,6 +152,7 @@ A run spends almost all its time waiting for the model and for tools, not using 
 | `AGENTFLOW_MODEL_CONCURRENCY` | 0 (no limit) | Calls in flight to one model, shared by all runs and the judge. Set it to what the provider's quota allows, so runs wait their turn instead of failing on throttling (HTTP 429). |
 | `AGENTFLOW_JUDGE_WORKERS` | same as run workers | Judgements made at once. |
 | `AGENTFLOW_RUN_THREADS` | 8 × run workers, at least 64 | Threads for runs, including runs waiting for a person. |
+| `AGENTFLOW_HTTP_THREADS` | 200 | Threads for page and API requests. Callers waiting on a run (`"wait": true`, MCP `run_flow`) do not use one. |
 
 Measured with `scripts/benchmark.py`: a fan-out flow (two agents with tools, then a writer, 9 model calls per run with the judge on) against a fake model that takes 2 seconds per call, 400 runs started at once, in one process.
 

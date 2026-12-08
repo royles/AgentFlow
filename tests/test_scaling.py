@@ -157,6 +157,47 @@ class StopTests(unittest.TestCase):
             ctx.check()
 
 
+class WaitingTests(unittest.TestCase):
+    def test_waiting_for_a_run_holds_no_server_thread(self):
+        """Callers that wait on runs taking minutes must not use up the threads every page request needs."""
+        import asyncio
+
+        from backend import runs
+
+        statuses = iter(["queued", "running", "running", "done"])
+        started, in_thread, peak = [], [0], [0]
+
+        def counted(func):
+            def wrapper(*args, **kwargs):
+                in_thread[0] += 1
+                peak[0] = max(peak[0], in_thread[0])
+                try:
+                    return func(*args, **kwargs)
+                finally:
+                    in_thread[0] -= 1
+            return wrapper
+
+        with mock.patch.object(runs, "start", counted(lambda flow, payload, source: started.append(payload) or {"id": "r"})), \
+                mock.patch.object(runs, "_status", counted(lambda _run_id: next(statuses))), \
+                mock.patch.object(runs, "get_run", counted(lambda run_id: {"id": run_id, "status": "done"})), \
+                mock.patch.object(runs.asyncio, "sleep", mock.AsyncMock()):
+
+            async def main():
+                ticks = []
+                async def other():
+                    for _ in range(3):
+                        ticks.append(in_thread[0])
+                        await asyncio.sleep(0)
+                result, _ = await asyncio.gather(runs.start_and_wait("f", {"input": "x", "wait": True}, "api"), other())
+                return result, ticks
+
+            result, ticks = asyncio.run(main())
+        self.assertEqual(result["status"], "done")
+        self.assertFalse(started[0]["wait"])
+        self.assertEqual(peak[0], 1)
+        self.assertTrue(all(value == 0 for value in ticks), "the event loop was blocked while the run was awaited")
+
+
 class SizingTests(unittest.TestCase):
     def test_many_more_threads_than_slots_so_waiting_runs_cannot_starve_others(self):
         self.assertGreaterEqual(runslots.pool_size(), runslots.run_workers() + 60)

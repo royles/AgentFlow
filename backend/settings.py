@@ -144,6 +144,11 @@ def max_body_bytes() -> int:
     return env_int("MAX_BODY_MB", 10, 1, 1024) * 1024 * 1024
 
 
+def http_threads() -> int:
+    """Threads that serve requests. Most requests take milliseconds; some wait on a model or an MCP server."""
+    return env_int("HTTP_THREADS", 200, 40, 2000)
+
+
 def trusted_proxies() -> int:
     """How many reverse proxies sit in front of the app and append to X-Forwarded-For. 0 ignores that header."""
     return env_int("TRUSTED_PROXIES", 1, 0, 10)

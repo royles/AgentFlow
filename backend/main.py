@@ -6,6 +6,8 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anyio
+
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.openapi.docs import get_swagger_ui_html
@@ -40,6 +42,9 @@ mcp_app = mcp.streamable_http_app(
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Every synchronous endpoint and MCP tool runs on one shared pool of threads (anyio's, 40 by default). Requests that
+    # wait on a model or an MCP server hold one for seconds, so the pool is made large enough that pages never queue behind them.
+    anyio.to_thread.current_default_thread_limiter().total_tokens = settings.http_threads()
     # A mounted Starlette app does not run its own lifespan. The session
     # manager has to be started here or every MCP request fails.
     _call_quietly(security.bootstrap)
@@ -143,17 +148,18 @@ def _call_quietly(func) -> None:
         log.exception("Startup task failed")
 
 
+def _http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, Busy):
+        return HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "30"})
+    status = 403 if isinstance(exc, Forbidden) else 404 if isinstance(exc, NotFound) else 400
+    return HTTPException(status_code=status, detail=str(exc))
+
+
 def _call(func):
     try:
         return func()
-    except Busy as exc:
-        raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "30"}) from exc
-    except BadRequest as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except NotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except Forbidden as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (BadRequest, NotFound, Forbidden) as exc:
+        raise _http_error(exc) from exc
 
 
 async def _threaded(func):
@@ -358,7 +364,10 @@ def restore_flow_version(flow_id: str, version: int, payload: dict | None = None
 @app.post("/api/flows/{flow_id}/runs", status_code=201)
 async def start_run(flow_id: str, payload: dict) -> dict:
     """Start a run. Returns at once with status queued, or with `"wait": true` when it finishes."""
-    return await _threaded(lambda: runs.start(flow_id, payload, _source(payload)))
+    try:
+        return await runs.start_and_wait(flow_id, payload, _source(payload))
+    except (BadRequest, NotFound, Forbidden) as exc:
+        raise _http_error(exc) from exc
 
 
 @app.get("/api/runs")

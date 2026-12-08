@@ -113,7 +113,7 @@ def describe_flow(flow: str) -> dict:
 
 
 @mcp.tool(annotations=ToolAnnotations(open_world_hint=True))
-def run_flow(flow: str, input: str, conversation_id: str = "", timeout_seconds: int = 300) -> dict:
+async def run_flow(flow: str, input: str, conversation_id: str = "", timeout_seconds: int = 300) -> dict:
     """Run an agent flow on a request and wait for the answer.
 
     flow: flow id or unique name. input: the request, as the user would type it.
@@ -125,7 +125,11 @@ def run_flow(flow: str, input: str, conversation_id: str = "", timeout_seconds: 
     decide_approval. If an agent asks the person a question, status is "waiting" and waiting_for_input lists it: ask the person, then call answer_question. outcome is "partial" when a refused action meant some work was not done.
     """
     payload = {"input": input, "conversation_id": conversation_id, "wait": True, "timeout": timeout_seconds, "chat": bool(conversation_id)}
-    return _summary(_guard(lambda: runs.start(flow, payload, "mcp")))
+    try:
+        run = await runs.start_and_wait(flow, payload, "mcp")
+    except (BadRequest, Forbidden, NotFound) as exc:
+        raise ToolError(str(exc)) from exc
+    return _summary(run)
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
