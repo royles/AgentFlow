@@ -142,6 +142,35 @@ Each run may work for `AGENTFLOW_RUN_TIMEOUT_MINUTES` (default 30; time waiting 
 
 Runs and judgements that a restart interrupts are marked failed on the next start, so you can run them again. Use a single application instance per data directory. If you run a second instance on shared data, set `AGENTFLOW_SCHEDULER=off` on it so scheduled flows run once.
 
+## Scaling
+
+A run spends almost all its time waiting for the model and for tools, not using the CPU, so the number of runs at once is not tied to the number of cores. Each run is a thread; agents in parallel branches get their own threads.
+
+| Variable | Default | What it controls |
+| --- | --- | --- |
+| `AGENTFLOW_RUN_WORKERS` | 16 | Runs working at once. More wait as `queued`. A run waiting for a person gives its place up. |
+| `AGENTFLOW_MODEL_CONCURRENCY` | 0 (no limit) | Calls in flight to one model, shared by all runs and the judge. Set it to what the provider's quota allows, so runs wait their turn instead of failing on throttling (HTTP 429). |
+| `AGENTFLOW_JUDGE_WORKERS` | same as run workers | Judgements made at once. |
+| `AGENTFLOW_RUN_THREADS` | 8 × run workers, at least 64 | Threads for runs, including runs waiting for a person. |
+
+Measured with `scripts/benchmark.py`: a fan-out flow (two agents with tools, then a writer, 9 model calls per run with the judge on) against a fake model that takes 2 seconds per call, 400 runs started at once, in one process.
+
+| Run workers | Runs per minute | Typical run (start to finish) | Peak model calls | Memory | CPU cores busy |
+| --- | --- | --- | --- | --- | --- |
+| 4 (200 runs) | 39 | 157 s, mostly queued | 12 | 140 MB | under 0.1 |
+| 16 | 157 | 78 s | 48 | 160 MB | 0.16 |
+| 64 | 550 | 23 s | 192 | 220 MB | 0.64 |
+| 128 | 904 | 11 s | 380 | 270 MB | 1.6 |
+
+The CPU figures include the fake model, which runs in the same process. On the default 2 CPU, 4 GB application, 64 run workers leave plenty of room. Past about 128 the CPU becomes the limit. In practice the model provider's quota is usually reached first: with a fake provider that refused more than 40 calls at once, 157 of 200 runs failed at 64 workers with no limit, and none failed with `AGENTFLOW_MODEL_CONCURRENCY=32`.
+
+Raise `AGENTFLOW_RUN_WORKERS` until runs stop queuing, and set `AGENTFLOW_MODEL_CONCURRENCY` just under your model quota. Admins can watch `GET /api/capacity`: runs queued, running and waiting, slots in use, and model calls in flight against the limit.
+
+```bash
+python3 scripts/benchmark.py --workers 16 64 --runs 200 --latency 2
+python3 scripts/benchmark.py --workers 64 --runs 200 --rate-limit 40 --model-concurrency 32
+```
+
 ## Approvals
 
 There are two ways to put a person in the loop, both set up in the Designer.

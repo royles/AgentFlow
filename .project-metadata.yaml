@@ -49,8 +49,12 @@ environment_variables:
     description: Optional fallback base URL for an OpenAI-compatible server, such as Cloudera AI Inference. Leave empty for api.openai.com.
     required: false
   AGENTFLOW_RUN_WORKERS:
-    default: "4"
-    description: Flow runs executed at the same time. Further runs wait in a queue.
+    default: "16"
+    description: Flow runs executed at the same time. Further runs wait in a queue. Runs mostly wait on the model, so this can be far above the CPU count; see Scaling in the README.
+    required: false
+  AGENTFLOW_MODEL_CONCURRENCY:
+    default: "0"
+    description: Calls in flight at once to one model, shared by all runs and the judge. Set it to what the provider's quota allows so runs queue for the model instead of failing on throttling. 0 means no limit.
     required: false
   AGENTFLOW_SCHEDULER:
     default: "on"
