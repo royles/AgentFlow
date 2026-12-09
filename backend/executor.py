@@ -12,6 +12,8 @@ linked to the step that asked.
 """
 
 import contextvars
+import hashlib
+import json
 import logging
 import re
 import threading
@@ -21,14 +23,12 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from backend import approvals, db, egress, flowspec, judge, mcp_servers, media, model_settings, models, questions, runslots, security
 from backend.builtin_tools import BUILTINS, Tool
 from backend.errors import BadRequest, Busy, NotFound
-from backend.settings import context_compact_chars, max_active_runs_per_user, max_agent_steps, max_queued_runs, parallel_tools, run_timeout_seconds, tool_reuse_seconds
+from backend.settings import max_active_runs_per_user, max_agent_steps, max_queued_runs, parallel_tools, run_timeout_seconds, tool_result_chars, tool_reuse_seconds
 
 log = logging.getLogger("agentflow")
 
-MAX_TOOL_RESULT = 6000
 MAX_THOUGHT = 20000
-# What is left of an older tool result when a long conversation is shortened.
-COMPACT_KEEP = 600
+REUSED_NOTE = "[Same result as the identical call made earlier in this run.]\n"
 MAX_COLLAB_DEPTH = 3
 MAX_FLOW_DEPTH = 3
 HISTORY_TURNS = 6
@@ -735,9 +735,6 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
                 "and a short summary of what is still to do.")})
         elif turn == limit:
             messages.append({"role": "user", "content": "You have used all your tool calls. Give your final output now."})
-        shortened = _compact(messages, context_compact_chars())
-        if shortened:
-            timing.setdefault("compactions", []).append({"turn": turn + 1, **shortened})
         activity("model", models.model_name(ctx.cfg, "llm", data["model"]))
         asked_at = time.monotonic()
         reply = _ask_model(ctx, activity, ctx.cfg, system, messages, [tool.spec() for tool in offer], model=data["model"], options=options)
@@ -767,7 +764,10 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
             if call["name"] == "choose_route" and str(call["arguments"].get("route", "")) in labels:
                 route = str(call["arguments"]["route"])
             calls.append(record)
-            messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": record["result"], "is_error": record["error"]})
+            content, digest, saved = _for_model(record["result"], messages)
+            if saved:
+                timing["context_saved_chars"] = timing.get("context_saved_chars", 0) + saved
+            messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": content, "is_error": record["error"], "digest": digest})
         with db.connection() as conn:
             conn.execute("UPDATE steps SET tool_calls = ? WHERE id = ?", (db.dumps(calls), step_id))
         if route and labels and not [c for c in reply["tool_calls"] if c["name"] != "choose_route"] and text:
@@ -912,26 +912,28 @@ def _reuse_key(tool: Tool, arguments: dict) -> str:
     return tool.ref + "\n" + db.dumps(arguments)
 
 
-def _compact(messages: list[dict], limit: int) -> dict | None:
-    """Shorten older tool results once a conversation passes `limit` characters. The results of the latest turn stay whole, and each
-    message is shortened at most once, so the start of the conversation stays the same from turn to turn and the provider can keep caching it."""
-    if limit <= 0:
-        return None
-    size = sum(len(str(m.get("content") or "")) + len(db.dumps(m.get("tool_calls") or [])) for m in messages)
-    if size <= limit:
-        return None
-    latest = max((index for index, m in enumerate(messages) if m["role"] == "assistant"), default=-1)
-    saved = 0
-    for message in messages[:latest]:
-        content = str(message.get("content") or "")
-        if message["role"] != "tool" or message.get("compacted") or len(content) <= COMPACT_KEEP * 2:
-            continue
-        shorter = (content[:COMPACT_KEEP] + f"\n[Shortened to save space: the full result was {len(content):,} characters. "
-                   "Call the tool again with the same arguments if you need all of it.]")
-        message["content"] = shorter
-        message["compacted"] = True
-        saved += len(content) - len(shorter)
-    return {"before_chars": size, "after_chars": size - saved} if saved else None
+def _tidy(text: str) -> str:
+    """The same content in fewer characters: JSON without spacing, and text without trailing spaces or runs of blank lines."""
+    stripped = text.strip()
+    if stripped[:1] in ("{", "["):
+        try:
+            return json.dumps(json.loads(stripped), ensure_ascii=False, separators=(",", ":"))
+        except ValueError:
+            pass
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+\n", "\n", stripped))
+
+
+def _for_model(result: str, messages: list[dict]) -> tuple[str, str, int]:
+    """A tool result as it goes to the model: nothing is cut. It is tidied, and when the very same result is already in this
+    conversation it points to it rather than repeating it. Returns the content, its digest, and the characters saved."""
+    body = _tidy(result[len(REUSED_NOTE):] if result.startswith(REUSED_NOTE) else result)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    earlier = next((m for m in messages if m["role"] == "tool" and m.get("digest") == digest), None)
+    if earlier is not None and len(body) > 200:
+        content = f"[The same result as {earlier.get('name', 'the tool')} gave earlier in this conversation (call {earlier['tool_call_id']}); it is above.]"
+    else:
+        content = body
+    return content, digest, max(0, len(result) - len(content))
 
 
 def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: dict, depth: int, decision=None) -> dict:
@@ -961,7 +963,7 @@ def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: d
         elif tool.source in ("flow", "route"):
             result = str(tool.run(arguments, ctx))
         elif (key := _reuse_key(tool, arguments)) and (earlier := ctx.reused(key)) is not None:
-            result = "[Same result as the identical call made earlier in this run.]\n" + earlier
+            result = REUSED_NOTE + earlier
             record["reused"] = True
         else:
             result = interruptible(ctx, tool.run, arguments, ctx)
@@ -983,6 +985,7 @@ def _call_tool(ctx: RunContext, node: dict, step_id: str, by_name: dict, call: d
     except Exception as exc:
         result = f"Error: {exc}" if isinstance(exc, BadRequest) else f"Error: {type(exc).__name__}: {exc}"
         record["error"] = True
-    record["result"] = result[:MAX_TOOL_RESULT] + ("\n[truncated]" if len(result) > MAX_TOOL_RESULT else "")
+    limit = tool_result_chars()
+    record["result"] = result[:limit] + ("\n[truncated]" if len(result) > limit else "")
     record["duration_ms"] = int((time.monotonic() - started) * 1000)
     return record

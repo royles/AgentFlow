@@ -388,11 +388,9 @@ export function ModelTurns({ timing, judgement }) {
           </tbody>
         </table>
       ) : null}
-      {(timing?.compactions || []).map((item) => (
-        <p key={item.turn} className="tiny muted">
-          Before turn {item.turn} the conversation was shortened from {count(item.before_chars)} to {count(item.after_chars)} characters: older tool results were cut down.
-        </p>
-      ))}
+      {timing?.context_saved_chars ? (
+        <p className="tiny muted">{count(timing.context_saved_chars)} characters not re-sent to the model: repeated results and spacing. Nothing was cut.</p>
+      ) : null}
       {judge[0] || judge[1] ? (
         <p className="tiny muted">
           <Tokens sent={judge[0]} received={judge[1]} label="Judge" />

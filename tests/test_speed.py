@@ -129,35 +129,50 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
 
-class CompactTests(unittest.TestCase):
-    def conversation(self):
-        return [
-            {"role": "user", "content": "request"},
-            {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "name": "http_fetch", "arguments": {}}]},
-            {"role": "tool", "tool_call_id": "1", "content": "a" * 5000},
-            {"role": "assistant", "content": "", "tool_calls": [{"id": "2", "name": "http_fetch", "arguments": {}}]},
-            {"role": "tool", "tool_call_id": "2", "content": "b" * 5000},
-        ]
+class ContextTests(unittest.TestCase):
+    def test_tool_results_reach_the_model_whole(self):
+        long = "line of the answer\n" * 1000
+        content, _, saved = executor._for_model(long, [])
+        self.assertEqual(content, long.strip())
+        self.assertLessEqual(saved, 1)
+        big = "x" * 15000
+        self.assertEqual(executor._for_model(big, [])[0], big)
 
-    def test_older_tool_results_are_shortened_once_past_the_limit_and_the_latest_kept(self):
-        messages = self.conversation()
-        self.assertIsNone(executor._compact(messages, 100_000))
-        self.assertIsNone(executor._compact(messages, 0))
-        shortened = executor._compact(messages, 8000)
-        self.assertLess(shortened["after_chars"], shortened["before_chars"])
-        self.assertIn("Shortened to save space", messages[2]["content"])
-        self.assertIn("5,000 characters", messages[2]["content"])
-        self.assertEqual(messages[4]["content"], "b" * 5000)
-        self.assertEqual(messages[0]["content"], "request")
-        before = messages[2]["content"]
-        self.assertIsNone(executor._compact(messages, 8000))
-        self.assertEqual(messages[2]["content"], before)
+    def test_json_and_spacing_are_tidied_without_losing_anything(self):
+        import json
 
-    def test_the_shortening_marker_never_reaches_the_provider(self):
-        messages = self.conversation()
-        executor._compact(messages, 8000)
-        sent = openai_compat._messages("system", messages)
-        self.assertNotIn("compacted", str(sent))
+        data = {"results": [{"title": "A", "url": "https://example.com", "n": 1.5}], "note": "ok"}
+        content, _, saved = executor._for_model(json.dumps(data, indent=4), [])
+        self.assertEqual(json.loads(content), data)
+        self.assertGreater(saved, 0)
+        self.assertEqual(executor._tidy("a  \n\n\n\nb"), "a\n\nb")
+        self.assertEqual(executor._tidy("{not json"), "{not json")
+
+    def test_a_result_already_in_the_conversation_points_to_it_instead_of_repeating(self):
+        page = "the full answer " * 100
+        messages = []
+        first, digest, _ = executor._for_model(page, messages)
+        messages.append({"role": "tool", "tool_call_id": "c1", "name": "http_fetch", "content": first, "digest": digest})
+        again, same, saved = executor._for_model(executor.REUSED_NOTE + page, messages)
+        self.assertEqual(same, digest)
+        self.assertIn("call c1", again)
+        self.assertGreater(saved, 1000)
+        other, _, _ = executor._for_model(page + " more", messages)
+        self.assertIn("more", other)
+
+    def test_short_repeats_are_simply_repeated(self):
+        messages = [{"role": "tool", "tool_call_id": "c1", "name": "calculator", "content": "1 + 1 = 2", "digest": executor._for_model("1 + 1 = 2", [])[1]}]
+        self.assertEqual(executor._for_model("1 + 1 = 2", messages)[0], "1 + 1 = 2")
+
+    def test_the_digest_never_reaches_the_provider(self):
+        messages = [{"role": "user", "content": "hi"}, {"role": "tool", "tool_call_id": "1", "name": "t", "content": "x", "digest": "abc"}]
+        self.assertNotIn("abc", str(openai_compat._messages("system", messages)))
+        self.assertNotIn("abc", str(bedrock._messages(messages)))
+
+    def test_long_results_are_kept_up_to_the_generous_limit(self):
+        from backend import settings
+
+        self.assertEqual(settings.tool_result_chars(), 20_000)
 
 
 class CacheTests(unittest.TestCase):

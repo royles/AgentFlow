@@ -111,9 +111,9 @@ def tool_reuse_seconds() -> int:
     return env_int("TOOL_REUSE_SECONDS", 120, 0, 86_400)
 
 
-def context_compact_chars() -> int:
-    """When an agent's conversation grows past this many characters, its older tool results are shortened. 0 never shortens."""
-    return env_int("CONTEXT_COMPACT_CHARS", 60_000, 0, 10_000_000)
+def tool_result_chars() -> int:
+    """Longest tool result passed to the model and kept in the trace. Results often hold the answer, so keep this generous."""
+    return env_int("TOOL_RESULT_CHARS", 20_000, 2_000, 1_000_000)
 
 
 def search_max_per_run() -> int:

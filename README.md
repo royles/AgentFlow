@@ -191,14 +191,14 @@ Reasoning models such as NVIDIA Nemotron, Qwen3 and DeepSeek-R1 think by default
 - **Tool calls together:** when a model asks for several tools in one turn, they run at the same time (up to `AGENTFLOW_PARALLEL_TOOLS`), and agents are told to ask for independent calls together. A question to the person still runs on its own.
 - **Prompt caching:** each turn only adds to the end of the conversation, so the server can reuse the work it did on the rest. vLLM, NIM and OpenAI cache by themselves (on vLLM, prefix caching must be on). On Bedrock, AgentFlow marks the instructions, the tools and the conversation as cacheable; a model that does not support it is asked again without. The trace shows a **Cached** column when the server reports cached tokens (vLLM reports them with `--enable-prompt-tokens-details`).
 - **Reused tool results:** within a run, an identical call to `http_fetch` or a read-only MCP tool is answered from the first call for `AGENTFLOW_TOOL_REUSE_SECONDS`, and marked **Reused** in the trace. `current_time`, shared notes and tools that change things are always called.
-- **Shortening long conversations:** when an agent's conversation passes `AGENTFLOW_CONTEXT_COMPACT_CHARS`, tool results from earlier turns are cut to their first 600 characters, with a note telling the agent it can call the tool again (a reused result comes straight back). The latest results stay whole, and each result is shortened once, so caching keeps working. The trace notes when it happened.
+- **Smaller context, nothing cut:** tool results go to the model whole, up to `AGENTFLOW_TOOL_RESULT_CHARS`. JSON is sent without spacing, runs of blank lines are removed, and a result that is exactly the same as one already in the agent's conversation points to it instead of being repeated. The trace notes how many characters this saved.
 
 | Variable | Default | What it controls |
 | --- | --- | --- |
 | `AGENTFLOW_PARALLEL_TOOLS` | 4 | Tool calls from one turn that run at the same time. 1 runs them one after another. |
 | `AGENTFLOW_PROMPT_CACHE` | on | Bedrock cache points. |
 | `AGENTFLOW_TOOL_REUSE_SECONDS` | 120 | How long an identical read-only tool call is answered from the first. 0 always calls again. |
-| `AGENTFLOW_CONTEXT_COMPACT_CHARS` | 60000 | Conversation size, in characters, at which older tool results are shortened. 0 never shortens. |
+| `AGENTFLOW_TOOL_RESULT_CHARS` | 20000 | Longest tool result passed to the model and kept in the trace. |
 
 ```bash
 python3 scripts/benchmark.py --workers 16 64 --runs 200 --latency 2
