@@ -170,7 +170,7 @@ Raise `AGENTFLOW_RUN_WORKERS` until runs stop queuing, and set `AGENTFLOW_MODEL_
 ### Slow model replies
 
 Replies from OpenAI-compatible servers are streamed. While a model works, the run shows what it is doing:
-- **Getting ready / Loading tools:** the agent is loading its tools. MCP servers are asked together, and each one is given `AGENTFLOW_MCP_LIST_SECONDS` (20). A server that does not answer in time falls back to the tools it listed last, or the agent starts without it.
+- **Getting ready / Loading tools:** the agent is loading its tools. MCP servers are asked together, and each one is given `AGENTFLOW_MCP_LIST_SECONDS` (20). A listing is kept for an hour. It is fetched again when the connection drops, when the server is saved or tested, or when the hour is up. A server that does not answer in time falls back to the list it already has, or the agent starts without it.
 - **Sending the context to the model:** the request, with its size, is on its way.
 - **Context sent, waiting for the first token:** the server has the request and has not started replying.
 - **Waiting for the model, no reply yet:** the server is queuing the request or reading a long prompt.

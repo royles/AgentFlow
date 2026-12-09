@@ -5,8 +5,9 @@ An admin registers a server by its Streamable HTTP URL, with optional headers
 in the database and never sent back to the browser, only their names.
 
 Agents refer to a server's tools as `mcp:<server id>` (all of its tools) or
-`mcp:<server id>/<tool name>` (one tool). Tool listings are cached briefly so a
-run does not list the same server for every step.
+`mcp:<server id>/<tool name>` (one tool). A tool listing is kept for an hour, so
+agents do not ask the server again on every run. It is fetched again when the
+connection drops, when the server is saved or tested, or when the hour is up.
 """
 
 import asyncio
@@ -30,7 +31,7 @@ from backend.builtin_tools import Tool
 from backend.errors import BadRequest, NotFound
 
 log = logging.getLogger(__name__)
-LIST_TTL = 60
+LIST_TTL = 60 * 60
 CALL_TIMEOUT = 120
 # Reaching a server and opening a session should take seconds. A server that has not answered by then is not going to,
 # so the agent hears about it quickly instead of after the full call timeout, and does not keep trying.
@@ -45,6 +46,8 @@ MAX_RESULT_CHARS = 20_000
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _cache: dict[str, tuple[float, list[dict]]] = {}
 _cache_lock = threading.Lock()
+# Servers whose last connection failed. The next listing fetches again instead of using the hour-long cache.
+_needs_refresh: set[str] = set()
 _unreachable: dict[str, tuple[float, str]] = {}
 
 
@@ -120,8 +123,7 @@ def update(server_id: str, payload: dict) -> dict:
             "UPDATE mcp_servers SET name = ?, url = ?, headers = ?, enabled = ? WHERE id = ?",
             (clean["name"], clean["url"], db.dumps(clean["headers"]), int(clean["enabled"]), server_id),
         )
-    with _cache_lock:
-        _cache.pop(server_id, None)
+    _drop_tools(server_id)
     return get(server_id)
 
 
@@ -129,8 +131,13 @@ def delete(server_id: str) -> None:
     with db.connection() as conn:
         if not conn.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount:
             raise NotFound("No such MCP server.")
+    _drop_tools(server_id)
+
+
+def _drop_tools(server_id: str) -> None:
     with _cache_lock:
         _cache.pop(server_id, None)
+        _needs_refresh.discard(server_id)
 
 
 # --- talking to a server -----------------------------------------------------------------------
@@ -206,16 +213,23 @@ def list_tools(server_id: str, fresh: bool = False, read: float = CALL_TIMEOUT) 
     row = _row(server_id)
     with _cache_lock:
         cached = _cache.get(server_id)
-    if cached and not fresh and time.monotonic() - cached[0] < LIST_TTL:
+    refresh = False
+    with _cache_lock:
+        refresh = server_id in _needs_refresh
+    if cached and not fresh and not refresh and time.monotonic() - cached[0] < LIST_TTL:
         return cached[1]
     try:
         tools = _run(_list(row, read), row, read + 10)
     except Unreachable:
         if cached:
+            # One attempt after a dropped connection. The list already in hand stands, and the next dropped call tries again.
+            with _cache_lock:
+                _needs_refresh.discard(server_id)
             return cached[1]
         raise
     with _cache_lock:
         _cache[server_id] = (time.monotonic(), tools)
+        _needs_refresh.discard(server_id)
     return tools
 
 
@@ -270,6 +284,7 @@ def call_tool(server_id: str, name: str, arguments: dict) -> str:
     except Unreachable as exc:
         with _cache_lock:
             _unreachable[server_id] = (time.monotonic() + COOLDOWN_SECONDS, str(exc))
+            _needs_refresh.add(server_id)
         raise BadRequest(f"{exc} Do not retry it now: carry on without it and say what you could not get.") from None
     with _cache_lock:
         _unreachable.pop(server_id, None)

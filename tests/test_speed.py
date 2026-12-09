@@ -258,3 +258,30 @@ class StartTests(unittest.TestCase):
             with self.assertRaises(BadRequest):
                 mcp_servers.list_tools("never", read=5)
 
+    def test_a_tool_list_is_kept_for_an_hour_and_fetched_again_after_a_dropped_connection(self):
+        from backend import mcp_servers
+
+        row = {"id": "charts", "name": "Charts", "url": "http://charts", "headers": "{}", "enabled": 1}
+        calls = []
+
+        def run(*_args, **_kwargs):
+            calls.append(1)
+            return [{"name": f"chart{len(calls)}", "title": "Chart", "description": "", "parameters": {}, "annotations": {}}]
+
+        mcp_servers._cache.pop("charts", None)
+        mcp_servers._needs_refresh.discard("charts")
+        try:
+            with mock.patch.object(mcp_servers, "_row", return_value=row), mock.patch.object(mcp_servers, "_run", run):
+                self.assertEqual(mcp_servers.list_tools("charts")[0]["name"], "chart1")
+                self.assertEqual(mcp_servers.list_tools("charts")[0]["name"], "chart1")
+                self.assertEqual(calls, [1])
+                mcp_servers._cache["charts"] = (time.monotonic() - mcp_servers.LIST_TTL - 1, mcp_servers._cache["charts"][1])
+                self.assertEqual(mcp_servers.list_tools("charts")[0]["name"], "chart2")
+                with mcp_servers._cache_lock:
+                    mcp_servers._needs_refresh.add("charts")
+                self.assertEqual(mcp_servers.list_tools("charts")[0]["name"], "chart3")
+                self.assertNotIn("charts", mcp_servers._needs_refresh)
+        finally:
+            mcp_servers._cache.pop("charts", None)
+            mcp_servers._needs_refresh.discard("charts")
+
