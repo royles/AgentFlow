@@ -96,6 +96,26 @@ def fetch_allowed_hosts() -> list[str]:
     return [item.strip().lower() for item in env("FETCH_ALLOW").split(",") if item.strip()]
 
 
+def prompt_cache() -> bool:
+    """Ask Bedrock to cache the unchanging start of each agent's conversation. OpenAI-compatible servers cache by themselves."""
+    return env_flag("PROMPT_CACHE", True)
+
+
+def parallel_tools() -> int:
+    """Tool calls from one model turn that run at the same time. 1 runs them one after another."""
+    return env_int("PARALLEL_TOOLS", 4, 1, 16)
+
+
+def tool_reuse_seconds() -> int:
+    """How long, within one run, the result of a read-only tool call is reused for an identical call. 0 always calls again."""
+    return env_int("TOOL_REUSE_SECONDS", 120, 0, 86_400)
+
+
+def context_compact_chars() -> int:
+    """When an agent's conversation grows past this many characters, its older tool results are shortened. 0 never shortens."""
+    return env_int("CONTEXT_COMPACT_CHARS", 60_000, 0, 10_000_000)
+
+
 def search_max_per_run() -> int:
     """Web searches one run may make. Each one is limited and billed by SerpApi."""
     return env_int("SEARCH_MAX_PER_RUN", 5, 1, 100)

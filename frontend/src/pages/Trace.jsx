@@ -193,6 +193,7 @@ function ToolCall({ call, now }) {
         <Icon name={call.source === "agent" ? "users" : call.source === "route" ? "route" : "wrench"} size={12} />
         <code>{call.name}</code>
         <ApprovalResult call={call} />
+        {call.reused ? <span className="approval-chip" title="An identical read-only call earlier in this run already had this result">Reused</span> : null}
         <span className="call-args">{args.length > 80 ? `${args.slice(0, 80)}…` : args}</span>
         {call.running ? <small className="call-live">running {lasting(now - call.started_at)}</small> : call.duration_ms !== undefined ? <small>{duration(call.duration_ms)}</small> : null}
       </button>

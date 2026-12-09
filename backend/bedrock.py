@@ -13,13 +13,16 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from backend.errors import BadRequest
-from backend.settings import model_concurrency, model_timeout_seconds
+from backend.settings import model_concurrency, model_timeout_seconds, prompt_cache
 
 _PROFILE_PREFIXES = ("us", "eu", "apac", "jp", "au", "ca", "global", "us-gov")
 _BLANK_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 
 _clients: dict = {}
 _clients_lock = threading.Lock()
+_CACHE_POINT = {"cachePoint": {"type": "default"}}
+# Models that refused cache points; they are sent without them from then on.
+_no_cache: set[str] = set()
 
 
 def client(service: str, creds: dict):
@@ -91,8 +94,15 @@ def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list
                 for tool in tools
             ]
         }
+    cache = prompt_cache() and model not in _no_cache
     try:
-        response = runtime.converse(**kwargs)
+        try:
+            response = runtime.converse(**(_with_cache_points(kwargs) if cache else kwargs))
+        except ClientError as exc:
+            if not cache or "cache" not in str(exc).lower():
+                raise
+            _no_cache.add(model)
+            response = runtime.converse(**kwargs)
     except (BotoCoreError, ClientError) as exc:
         hint = " This model may not support thinking; turn thinking off for this agent." if thinking else ""
         raise BadRequest(f"Amazon Bedrock rejected the chat request: {exc}{_profile_hint(exc, model)}{hint}") from exc
@@ -107,7 +117,28 @@ def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list
     thoughts = [part["reasoningContent"]["reasoningText"]["text"].strip() for part in parts if part.get("reasoningContent", {}).get("reasoningText", {}).get("text")]
     blocks = [part for part in parts if "reasoningContent" in part]
     return {"text": text, "thinking": thoughts, "reasoning_blocks": blocks, "tool_calls": calls,
-            "usage": {"input": usage.get("inputTokens", 0), "output": usage.get("outputTokens", 0)}}
+            "usage": _usage(usage)}
+
+
+def _usage(usage: dict) -> dict:
+    """Bedrock counts tokens read from or written to the prompt cache apart from inputTokens; all of them were sent."""
+    read, written = usage.get("cacheReadInputTokens", 0) or 0, usage.get("cacheWriteInputTokens", 0) or 0
+    return {"input": (usage.get("inputTokens", 0) or 0) + read + written, "output": usage.get("outputTokens", 0) or 0, "cached": read}
+
+
+def _with_cache_points(kwargs: dict) -> dict:
+    """Mark the instructions, the tool list and the conversation so far as cacheable. Each agent turn only adds to the end, so the next
+    turn reads all of it from the cache. Parts below the model's minimum size are simply not cached."""
+    marked = {**kwargs}
+    if marked.get("system"):
+        marked["system"] = [*marked["system"], _CACHE_POINT]
+    if marked.get("toolConfig"):
+        marked["toolConfig"] = {**marked["toolConfig"], "tools": [*marked["toolConfig"]["tools"], _CACHE_POINT]}
+    messages = marked.get("messages") or []
+    if messages:
+        last = messages[-1]
+        marked["messages"] = [*messages[:-1], {**last, "content": [*last["content"], _CACHE_POINT]}]
+    return marked
 
 
 def _profile_hint(exc: Exception, model: str) -> str:

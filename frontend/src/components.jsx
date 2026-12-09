@@ -286,7 +286,11 @@ export const lasting = (ms) => {
 export function doing(step) {
   if (!step || step.status !== "running") return null
   const activity = step.thoughts?.activity
-  const call = [...(step.tool_calls || [])].reverse().find((item) => item.running)
+  const running = (step.tool_calls || []).filter((item) => item.running)
+  const call = running.at(-1)
+  if (running.length > 1 && (!activity || activity.kind === "tool")) {
+    return { text: `Running ${running.length} tools at once`, detail: [...new Set(running.map((item) => item.name))].join(", "), since: call.started_at || activity?.since, kind: "tool" }
+  }
   if (call && (!activity || activity.kind === "tool")) {
     const args = JSON.stringify(call.arguments || {})
     const text = call.name === "ask_user" ? "Waiting for your answer" : `Calling ${call.name}`
@@ -346,6 +350,7 @@ export function Tokens({ sent, received, label = "" }) {
 // One row per model turn: how long it took, how long until the first token, and the tokens sent and received.
 export function ModelTurns({ timing, judgement }) {
   const turns = timing?.model_turns || []
+  const anyCached = turns.some((turn) => turn.tokens_cached)
   const judge = judged(judgement)
   if (!turns.length && !judge[0]) return null
   return (
@@ -363,6 +368,7 @@ export function ModelTurns({ timing, judgement }) {
               <th>Took</th>
               <th title="Time until the model sent its first token: long waits here mean a busy server or a long prompt">First token</th>
               <th>Sent</th>
+              {anyCached ? <th title="Tokens sent that the model server read from its prompt cache, so it did not have to process them again">Cached</th> : null}
               <th>Received</th>
               <th>Tool calls</th>
             </tr>
@@ -374,6 +380,7 @@ export function ModelTurns({ timing, judgement }) {
                 <td>{duration(turn.ms)}</td>
                 <td>{turn.first_token_ms != null ? duration(turn.first_token_ms) : "–"}</td>
                 <td>{turn.tokens_in != null ? count(turn.tokens_in) : "–"}</td>
+                {anyCached ? <td>{turn.tokens_cached ? count(turn.tokens_cached) : "–"}</td> : null}
                 <td>{turn.tokens_out != null ? count(turn.tokens_out) : "–"}</td>
                 <td>{turn.tool_calls || "–"}</td>
               </tr>
@@ -381,6 +388,11 @@ export function ModelTurns({ timing, judgement }) {
           </tbody>
         </table>
       ) : null}
+      {(timing?.compactions || []).map((item) => (
+        <p key={item.turn} className="tiny muted">
+          Before turn {item.turn} the conversation was shortened from {count(item.before_chars)} to {count(item.after_chars)} characters: older tool results were cut down.
+        </p>
+      ))}
       {judge[0] || judge[1] ? (
         <p className="tiny muted">
           <Tokens sent={judge[0]} received={judge[1]} label="Judge" />

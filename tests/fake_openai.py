@@ -150,6 +150,8 @@ async def _answer(body: dict) -> dict:
         remote = [name for name in tools if "__" in name]
         if remote:
             return _reply(body, None, [(remote[0], {})])
+        if "calculator" in tools and "[parallel]" in original:
+            return _reply(body, None, [("calculator", {"expression": "1 + 1"}), ("calculator", {"expression": "2 * 3"}), ("current_time", {})])
         expression = re.search(r"\d[\d\s.+\-*/()]*[+\-*/][\d\s.+\-*/()]*\d", user)
         if "calculator" in tools and expression:
             return _reply(body, None, [("calculator", {"expression": expression.group(0).strip()})])

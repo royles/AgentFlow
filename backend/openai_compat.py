@@ -122,6 +122,13 @@ def _retry_after(exc: Exception, attempt: int) -> float:
     return min(60.0, asked if asked > 0 else min(30.0, 2.0 ** attempt + random.random()))
 
 
+def _usage(usage, output_fallback: int = 0) -> dict:
+    """Tokens sent and received, and how many of those sent the server served from its prompt cache."""
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = details.get("cached_tokens") if isinstance(details, dict) else getattr(details, "cached_tokens", 0)
+    return {"input": getattr(usage, "prompt_tokens", 0) or 0, "output": getattr(usage, "completion_tokens", 0) or output_fallback, "cached": cached or 0}
+
+
 def _once(client: OpenAI, kwargs: dict) -> dict:
     began = time.monotonic()
     response = client.chat.completions.create(**kwargs)
@@ -137,7 +144,7 @@ def _once(client: OpenAI, kwargs: dict) -> dict:
         "text": (message.content or "").strip(),
         "thinking": _thinking(message),
         "tool_calls": calls,
-        "usage": {"input": getattr(usage, "prompt_tokens", 0) or 0, "output": getattr(usage, "completion_tokens", 0) or 0},
+        "usage": _usage(usage),
         "timing": {"first_token_ms": took, "ms": took},
     }
 
@@ -200,7 +207,7 @@ def _stream(client: OpenAI, kwargs: dict, progress, stop) -> dict:
         "thinking": [thinking] if thinking else [],
         "tool_calls": [{"id": slot["id"] or f"call_{index}", "name": slot["name"], "arguments": _arguments(slot["arguments"])}
                        for index, slot in sorted(calls.items()) if slot["name"]],
-        "usage": {"input": getattr(usage, "prompt_tokens", 0) or 0, "output": getattr(usage, "completion_tokens", 0) or pieces},
+        "usage": _usage(usage, pieces),
         "timing": {"first_token_ms": int(((first or ended) - began) * 1000), "ms": int((ended - began) * 1000)},
     }
 

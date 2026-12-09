@@ -186,6 +186,20 @@ Reasoning models such as NVIDIA Nemotron, Qwen3 and DeepSeek-R1 think by default
 | `AGENTFLOW_MODEL_RETRIES` | 4 | Retries when the server is busy (HTTP 429, 5xx) or the connection drops. A `Retry-After` header is honoured. |
 | `AGENTFLOW_OPENAI_EXTRA_BODY` | none | JSON object merged into every OpenAI-compatible request. |
 
+### Faster agent turns
+
+- **Tool calls together:** when a model asks for several tools in one turn, they run at the same time (up to `AGENTFLOW_PARALLEL_TOOLS`), and agents are told to ask for independent calls together. A question to the person still runs on its own.
+- **Prompt caching:** each turn only adds to the end of the conversation, so the server can reuse the work it did on the rest. vLLM, NIM and OpenAI cache by themselves (on vLLM, prefix caching must be on). On Bedrock, AgentFlow marks the instructions, the tools and the conversation as cacheable; a model that does not support it is asked again without. The trace shows a **Cached** column when the server reports cached tokens (vLLM reports them with `--enable-prompt-tokens-details`).
+- **Reused tool results:** within a run, an identical call to `http_fetch` or a read-only MCP tool is answered from the first call for `AGENTFLOW_TOOL_REUSE_SECONDS`, and marked **Reused** in the trace. `current_time`, shared notes and tools that change things are always called.
+- **Shortening long conversations:** when an agent's conversation passes `AGENTFLOW_CONTEXT_COMPACT_CHARS`, tool results from earlier turns are cut to their first 600 characters, with a note telling the agent it can call the tool again (a reused result comes straight back). The latest results stay whole, and each result is shortened once, so caching keeps working. The trace notes when it happened.
+
+| Variable | Default | What it controls |
+| --- | --- | --- |
+| `AGENTFLOW_PARALLEL_TOOLS` | 4 | Tool calls from one turn that run at the same time. 1 runs them one after another. |
+| `AGENTFLOW_PROMPT_CACHE` | on | Bedrock cache points. |
+| `AGENTFLOW_TOOL_REUSE_SECONDS` | 120 | How long an identical read-only tool call is answered from the first. 0 always calls again. |
+| `AGENTFLOW_CONTEXT_COMPACT_CHARS` | 60000 | Conversation size, in characters, at which older tool results are shortened. 0 never shortens. |
+
 ```bash
 python3 scripts/benchmark.py --workers 16 64 --runs 200 --latency 2
 python3 scripts/benchmark.py --workers 64 --runs 200 --rate-limit 40 --model-concurrency 32

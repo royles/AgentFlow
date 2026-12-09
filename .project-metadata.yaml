@@ -76,6 +76,14 @@ environment_variables:
     default: "100"
     description: Web searches the whole app may make in an hour, to stay within the SerpApi plan. 0 means no limit.
     required: false
+  AGENTFLOW_PARALLEL_TOOLS:
+    default: "4"
+    description: Tool calls from one model turn that run at the same time. 1 runs them one after another.
+    required: false
+  AGENTFLOW_CONTEXT_COMPACT_CHARS:
+    default: "60000"
+    description: Conversation size, in characters, at which an agent's older tool results are shortened to save tokens. 0 never shortens.
+    required: false
   AGENTFLOW_SCHEDULER:
     default: "on"
     description: Run scheduled flows. Set off on a second instance that shares the data directory.
