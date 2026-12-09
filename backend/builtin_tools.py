@@ -239,15 +239,27 @@ _search_lock = threading.Lock()
 _SENSITIVE = [
     ("an email address", re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")),
     ("a key or token", re.compile(r"\b(?:sk|pk|rk|xox[abprs]|gh[pousr]|glpat|AKIA|ASIA|AIza|ya29)[-_.A-Za-z0-9]{8,}")),
-    ("a key or token", re.compile(r"\b(?=[A-Za-z0-9+/_=-]*\d)(?=[A-Za-z0-9+/_=-]*[A-Za-z])[A-Za-z0-9+/_=-]{28,}")),
     ("a password or secret", re.compile(r"\b(?:password|passwd|passphrase|passcode|secret|api[ _-]?key|access[ _-]?key|token|bearer|private[ _-]?key|pin)\b\s*(?:is|was|=|:)\s*\S+", re.I)),
     ("an address with a password in it", re.compile(r"\w+://[^\s/:@]+:[^\s/@]+@")),
     ("a private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")),
-    ("an IP address", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")),
     ("a national insurance number", re.compile(r"\b[A-CEGHJ-PR-TW-Z]{2}\s?\d{2}\s?\d{2}\s?\d{2}\s?[A-D]\b", re.I)),
     ("a social security number", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
 ]
 _NUMBER = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+_LONG_WORD = re.compile(r"[A-Za-z0-9+/_=-]{28,}")
+_ADDRESS = re.compile(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
+
+
+def _looks_like_token(word: str) -> bool:
+    """Random-looking: many digits, or upper case, lower case and a digit together. Long hyphenated words and titles are not."""
+    digits = sum(ch.isdigit() for ch in word)
+    return digits >= 6 or (digits >= 1 and any(ch.isupper() for ch in word) and any(ch.islower() for ch in word))
+
+
+def _has_ip_address(text: str) -> bool:
+    """A real address, not a version number such as 3.12.1.0."""
+    return any(all(int(part) <= 255 for part in found.groups()) and int(found.group(1)) >= 10 for found in _ADDRESS.finditer(text))
 
 
 def search_text(args: dict) -> str:
@@ -277,7 +289,11 @@ def search_refusal(args: dict) -> str:
     for label, pattern in _SENSITIVE:
         if pattern.search(text):
             return f"The query looks like it contains {label}."
-    for found in _NUMBER.finditer(text):
+    if any(_looks_like_token(word) for word in _LONG_WORD.findall(text)):
+        return "The query looks like it contains a key or token."
+    if _has_ip_address(text):
+        return "The query looks like it contains an IP address."
+    for found in _NUMBER.finditer(_YEAR.sub(" ", text)):
         if len(re.sub(r"\D", "", found.group())) >= 9:
             return "The query contains a long number, such as a phone, account or card number."
     lowered = text.lower()

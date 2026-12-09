@@ -67,14 +67,15 @@ class ToolTests(unittest.TestCase):
 
         refused = [
             "contact jane.doe@example.com about invoices", "call 07700 900123 today", "card 4111 1111 1111 1111 limit", "password is hunter2 login",
-            "sk-abcdefghijklmnop1234", "server at 10.1.2.3 down", "AB 12 34 56 C benefits", "123-45-6789 record",
+            "sk-abcdefghijklmnop1234", "server at 10.1.2.3 down", "AB 12 34 56 C benefits", "123-45-6789 record", "token 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
             "ghp_abcdefghijklmnopqrstuvwx", f"what is {KEY}", "https://user:pass@host.example/x",
         ]
         with serving(handler):
             for text in refused:
                 self.assertIn("not sent", web_search({"query": text}).lower(), text)
             self.assertEqual(sent, [])
-            for fine in ("weather in London on 2026-12-08", "population of France 2024", "python 3.12 release notes"):
+            for fine in ("weather in London on 2026-12-08", "population of France 2024", "python 3.12 release notes", "world cup winners 2014 2018 2022",
+                         "python 3.12.1.0 release", "supercalifragilistic-expialidocious-2024-update-notes-here"):
                 self.assertNotIn("Error", web_search({"query": fine}), fine)
 
     def test_saved_model_and_mail_secrets_are_never_sent(self):
