@@ -82,11 +82,13 @@ def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list
     if extra:
         kwargs["extra_body"] = extra
     progress, stop = options.get("progress") or (lambda _info: None), options.get("stop")
+    chars = int(options.get("context_chars") or 0)
+    progress({"phase": "sending", "chars": chars})
     client = _client(creds)
     retries = model_retries()
     for attempt in range(retries + 1):
         try:
-            return _stream(client, kwargs, progress, stop) if model_stream() else _once(client, kwargs)
+            return _stream(client, kwargs, progress, stop, chars) if model_stream() else _once(client, kwargs)
         except (openai.APITimeoutError, _http.TimeoutException) as exc:
             raise BadRequest(f"The model sent nothing for {model_timeout_seconds()} s (AGENTFLOW_MODEL_TIMEOUT_SECONDS), so the call was given up. "
                              "The server may be overloaded, or the model may be slow to start a long reply.") from exc
@@ -152,7 +154,7 @@ def _once(client: OpenAI, kwargs: dict) -> dict:
 PROGRESS_EVERY = 2.0
 
 
-def _stream(client: OpenAI, kwargs: dict, progress, stop) -> dict:
+def _stream(client: OpenAI, kwargs: dict, progress, stop, chars: int = 0) -> dict:
     """Stream the reply and put it together: text, reasoning and tool calls arrive in pieces. Closing the stream when the caller
     stops waiting tells the server to stop generating."""
     began = time.monotonic()
@@ -162,6 +164,8 @@ def _stream(client: OpenAI, kwargs: dict, progress, stop) -> dict:
         if "stream_options" not in str(exc):
             raise
         stream = client.chat.completions.create(**kwargs, stream=True)
+    # The request has been accepted. Nothing has been generated yet, and the next wait is for the first token.
+    progress({"phase": "sent", "chars": chars})
     text, reasoning, calls, usage = [], [], {}, None
     pieces, first, reported = 0, None, began
     with stream:
@@ -196,7 +200,8 @@ def _stream(client: OpenAI, kwargs: dict, progress, stop) -> dict:
                 first = now
             if now - reported >= PROGRESS_EVERY:
                 reported = now
-                progress({"tokens": pieces, "thinking": sum(len(part) for part in reasoning) > 0 and not text and not calls,
+                progress({"phase": "receiving" if pieces else "sent", "chars": chars, "tokens": pieces,
+                          "thinking": sum(len(part) for part in reasoning) > 0 and not text and not calls,
                           "first_token_s": round(first - began, 1) if first else None})
     ended = time.monotonic()
     if not pieces and usage is None:

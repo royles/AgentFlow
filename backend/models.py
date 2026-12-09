@@ -101,7 +101,7 @@ def chat(cfg: dict, system: str, messages: list[dict], tools: list[dict] | None 
         calling = {**(options or {}), "progress": progress.get(), "stop": abandoned.get()}
         try:
             if section["provider"] == "bedrock":
-                return bedrock.chat(model_settings.bedrock_credentials(cfg, role), chosen, system, messages, tools or [], options or {})
+                return bedrock.chat(model_settings.bedrock_credentials(cfg, role), chosen, system, messages, tools or [], calling)
             return openai_compat.chat(model_settings.openai_credentials(cfg, role), chosen, system, messages, tools or [], calling)
         finally:
             if gate is not None:

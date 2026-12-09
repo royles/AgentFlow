@@ -72,6 +72,9 @@ def _messages(messages: list[dict]) -> list[dict]:
 def chat(creds: dict, model: str, system: str, messages: list[dict], tools: list[dict], options: dict) -> dict:
     """One model turn. Returns {"text", "tool_calls": [{"id", "name", "arguments"}], "usage"}."""
     runtime = client("bedrock-runtime", creds)
+    report = options.get("progress")
+    if report:
+        report({"phase": "sending", "chars": int(options.get("context_chars") or 0)})
     thinking = options.get("thinking")
     max_tokens = int(options.get("max_tokens") or 2000)
     inference: dict = {"maxTokens": max_tokens}

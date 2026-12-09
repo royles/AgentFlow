@@ -297,17 +297,21 @@ export function doing(step) {
     return { text, detail: call.name === "ask_user" ? "" : args.length > 90 ? `${args.slice(0, 90)}…` : args, since: call.started_at || activity?.since, kind: "tool" }
   }
   if (!activity) return { text: "Starting", detail: "", since: step.started_at, kind: "model" }
+  if (activity.kind === "prepare") return { text: activity.label || "Getting ready", detail: "", since: activity.since, kind: "prepare" }
   if (activity.kind === "approval") return { text: "Waiting for an approval", detail: "", since: activity.since, kind: "approval" }
   if (activity.label === "self-review") return { text: "Checking its own answer", detail: "", since: activity.since, kind: "model" }
   const progress = activity.progress || {}
   const model = activity.label || ""
+  const sent = progress.chars ? `${Number(progress.chars).toLocaleString()} characters sent` : ""
   if (progress.queued) return { text: "Waiting for a turn with the model", detail: `${model} · ${progress.limit} calls at once (AGENTFLOW_MODEL_CONCURRENCY)`, since: activity.since, kind: "model" }
   if (progress.retry) return { text: "Model busy, retrying", detail: `${model} · ${progress.reason}, retry ${progress.retry} of ${progress.of}`, since: activity.since, kind: "model" }
+  if (progress.phase === "sending") return { text: "Sending the context to the model", detail: [model, sent].filter(Boolean).join(" · "), since: activity.since, kind: "model" }
   if (progress.tokens) {
-    const what = progress.thinking ? "Model thinking" : "Model writing"
+    const what = progress.thinking ? "Model thinking" : "Response started, model writing"
     return { text: what, detail: `${model} · ~${progress.tokens.toLocaleString()} tokens so far${progress.first_token_s != null ? `, first after ${progress.first_token_s}s` : ""}`, since: activity.since, kind: "model" }
   }
-  return { text: "Waiting for the model", detail: progress.tokens === 0 ? `${model} · no reply yet` : model, since: activity.since, kind: "model" }
+  if (progress.phase === "sent") return { text: "Context sent, waiting for the first token", detail: [model, sent].filter(Boolean).join(" · "), since: activity.since, kind: "model" }
+  return { text: "Waiting for the model", detail: model, since: activity.since, kind: "model" }
 }
 
 export function liveWork(run) {

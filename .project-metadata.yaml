@@ -76,6 +76,10 @@ environment_variables:
     default: "100"
     description: Web searches the whole app may make in an hour, to stay within the SerpApi plan. 0 means no limit.
     required: false
+  AGENTFLOW_MCP_LIST_SECONDS:
+    default: "20"
+    description: How long an agent waits for one MCP server to list its tools before starting. Servers are asked together.
+    required: false
   AGENTFLOW_PARALLEL_TOOLS:
     default: "4"
     description: Tool calls from one model turn that run at the same time. 1 runs them one after another.

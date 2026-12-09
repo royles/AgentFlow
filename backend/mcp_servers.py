@@ -208,7 +208,12 @@ def list_tools(server_id: str, fresh: bool = False, read: float = CALL_TIMEOUT) 
         cached = _cache.get(server_id)
     if cached and not fresh and time.monotonic() - cached[0] < LIST_TTL:
         return cached[1]
-    tools = _run(_list(row, read), row, read + 10)
+    try:
+        tools = _run(_list(row, read), row, read + 10)
+    except Unreachable:
+        if cached:
+            return cached[1]
+        raise
     with _cache_lock:
         _cache[server_id] = (time.monotonic(), tools)
     return tools
@@ -331,14 +336,14 @@ def _safe_name(server_name: str, tool_name: str) -> str:
     return f"{base}__{re.sub(r'[^A-Za-z0-9_-]+', '_', tool_name)}"[:64]
 
 
-def resolve(ref: str) -> list[Tool]:
+def resolve(ref: str, read: float | None = None) -> list[Tool]:
     """The tools behind an `mcp:<server>` or `mcp:<server>/<tool>` reference."""
     server_id, _, only = ref[4:].partition("/")
     row = _row(server_id)
     if not row["enabled"]:
         return []
     found = []
-    for item in list_tools(server_id):
+    for item in list_tools(server_id, read=read if read is not None else CALL_TIMEOUT):
         if only and item["name"] != only:
             continue
         found.append(Tool(

@@ -81,7 +81,7 @@ class ModelCallTests(unittest.TestCase):
         reply = self.chat(progress=seen.append)
         self.assertIn("Planner", reply["text"])
         self.assertEqual([item["retry"] for item in seen if "retry" in item], [1, 2])
-        self.assertEqual(seen[0]["reason"], "HTTP 429")
+        self.assertEqual(next(item["reason"] for item in seen if "retry" in item), "HTTP 429")
 
     def test_still_busy_after_every_retry_fails_with_a_clear_message(self):
         self.model.busy = 10
@@ -95,6 +95,14 @@ class ModelCallTests(unittest.TestCase):
             self.chat()
         self.assertIn("sent nothing for 1 s", str(caught.exception))
         self.assertEqual(len(self.model.seen), 1)
+
+    def test_the_caller_hears_when_the_context_is_sent_and_when_the_reply_starts(self):
+        self.model.delay = 0.2
+        seen = []
+        self.chat(context_chars=4321, progress=seen.append)
+        self.assertEqual(seen[0], {"phase": "sending", "chars": 4321})
+        self.assertIn({"phase": "sent", "chars": 4321}, seen)
+        self.assertLess(seen.index({"phase": "sent", "chars": 4321}), len(seen))
 
     def test_a_slow_stream_reports_tokens_so_far(self):
         self.model.trickle = 0.15

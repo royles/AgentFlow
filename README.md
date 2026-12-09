@@ -170,6 +170,9 @@ Raise `AGENTFLOW_RUN_WORKERS` until runs stop queuing, and set `AGENTFLOW_MODEL_
 ### Slow model replies
 
 Replies from OpenAI-compatible servers are streamed. While a model works, the run shows what it is doing:
+- **Getting ready / Loading tools:** the agent is loading its tools. MCP servers are asked together, and each one is given `AGENTFLOW_MCP_LIST_SECONDS` (20). A server that does not answer in time falls back to the tools it listed last, or the agent starts without it.
+- **Sending the context to the model:** the request, with its size, is on its way.
+- **Context sent, waiting for the first token:** the server has the request and has not started replying.
 - **Waiting for the model, no reply yet:** the server is queuing the request or reading a long prompt.
 - **Model thinking:** the model is reasoning, with a token count.
 - **Model writing:** the model is producing its answer, with a token count.
@@ -182,6 +185,7 @@ Reasoning models such as NVIDIA Nemotron, Qwen3 and DeepSeek-R1 think by default
 | Variable | Default | What it controls |
 | --- | --- | --- |
 | `AGENTFLOW_MODEL_STREAM` | on | Stream replies. Off waits for the whole reply in one response. |
+| `AGENTFLOW_MCP_LIST_SECONDS` | 20 | How long an agent waits for one MCP server to list its tools. Servers are asked together. |
 | `AGENTFLOW_MODEL_TIMEOUT_SECONDS` | 600 | Longest wait for the first token, or for the next one while streaming. A reply that keeps streaming is never cut off. A call that times out is not retried. |
 | `AGENTFLOW_MODEL_RETRIES` | 4 | Retries when the server is busy (HTTP 429, 5xx) or the connection drops. A `Retry-After` header is honoured. |
 | `AGENTFLOW_OPENAI_EXTRA_BODY` | none | JSON object merged into every OpenAI-compatible request. |

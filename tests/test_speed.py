@@ -221,3 +221,40 @@ class CacheTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartTests(unittest.TestCase):
+    def test_mcp_servers_are_asked_together_and_the_wait_is_reported_first(self):
+        from backend import mcp_servers
+
+        started = []
+        barrier = threading.Barrier(2)
+
+        def resolve(ref, read=None):
+            started.append((ref, read))
+            barrier.wait(2)
+            return []
+
+        node = {"data": {"name": "Analyst", "role": "", "instructions": "", "tools": ["mcp:one", "mcp:two"], "collaborators": [], "router": False, "ask_user": False}}
+        notes = []
+        with mock.patch.object(mcp_servers, "resolve", resolve):
+            began = time.monotonic()
+            executor._tools(context(), node, 0, on_wait=notes.append)
+        self.assertLess(time.monotonic() - began, 1.5)
+        self.assertEqual(sorted(ref for ref, _ in started), ["mcp:one", "mcp:two"])
+        self.assertTrue(all(read == 20 for _, read in started))
+        self.assertEqual(notes, ["Loading tools from 2 MCP servers"])
+
+    def test_a_server_that_does_not_answer_gives_way_to_the_tools_it_listed_last_time(self):
+        from backend import mcp_servers
+        from backend.errors import BadRequest
+
+        mcp_servers._cache["slow"] = (0, [{"name": "chart", "title": "Chart", "description": "", "parameters": {}, "annotations": {}}])
+        row = {"id": "slow", "name": "Charts", "url": "http://charts", "headers": "{}", "enabled": 1}
+        with mock.patch.object(mcp_servers, "_row", return_value=row), mock.patch.object(mcp_servers, "_run", side_effect=mcp_servers.Unreachable("no answer")):
+            self.assertEqual(mcp_servers.list_tools("slow", read=5)[0]["name"], "chart")
+        mcp_servers._cache.pop("slow", None)
+        with mock.patch.object(mcp_servers, "_row", return_value=row), mock.patch.object(mcp_servers, "_run", side_effect=mcp_servers.Unreachable("no answer")):
+            with self.assertRaises(BadRequest):
+                mcp_servers.list_tools("never", read=5)
+

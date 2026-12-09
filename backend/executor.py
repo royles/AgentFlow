@@ -23,7 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from backend import approvals, db, egress, flowspec, judge, mcp_servers, media, model_settings, models, questions, runslots, security
 from backend.builtin_tools import BUILTINS, Tool
 from backend.errors import BadRequest, Busy, NotFound
-from backend.settings import max_active_runs_per_user, max_agent_steps, max_queued_runs, parallel_tools, run_timeout_seconds, tool_result_chars, tool_reuse_seconds
+from backend.settings import max_active_runs_per_user, max_agent_steps, max_queued_runs, mcp_list_seconds, parallel_tools, run_timeout_seconds, tool_result_chars, tool_reuse_seconds
 
 log = logging.getLogger("agentflow")
 
@@ -553,14 +553,27 @@ def _prompt(ctx: RunContext, inputs: list[tuple[dict, str]], task: str) -> str:
     return "\n\n".join(parts)
 
 
-def _tools(ctx: RunContext, node: dict, depth: int) -> tuple[list[Tool], list[dict], list[str]]:
+def _tools(ctx: RunContext, node: dict, depth: int, on_wait=None) -> tuple[list[Tool], list[dict], list[str]]:
     data = node["data"]
+    mcp_refs = [ref for ref in data["tools"] if ref.startswith("mcp:")]
+    loaded: dict[str, list[Tool]] = {}
+    if mcp_refs:
+        if on_wait:
+            on_wait(f"Loading tools from {len(mcp_refs)} MCP server{'s' if len(mcp_refs) != 1 else ''}")
+        # Asked together: one unreachable server used to hold the agent, showing only "Starting", for as long as every server was allowed.
+        width = min(8, len(mcp_refs))
+        pool = ThreadPoolExecutor(max_workers=width, thread_name_prefix="mcp-list")
+        try:
+            found = pool.map(lambda ref: (ref, mcp_servers.resolve(ref, read=mcp_list_seconds())), mcp_refs)
+            loaded = dict(found)
+        finally:
+            pool.shutdown(wait=True)
     tools: list[Tool] = []
     for ref in data["tools"]:
         if ref in BUILTINS:
             tools.append(BUILTINS[ref])
         elif ref.startswith("mcp:"):
-            tools.extend(mcp_servers.resolve(ref))
+            tools.extend(loaded[ref])
         elif ref.startswith("flow:"):
             tools.append(_flow_tool(ref[5:]))
     collaborators = [ctx.nodes[c] for c in data["collaborators"] if c in ctx.nodes] if depth < MAX_COLLAB_DEPTH else []
@@ -693,12 +706,13 @@ def run_agent(ctx: RunContext, node: dict, inputs: list[tuple[dict, str]], kind:
     return result
 
 
+def _context_chars(system: str, messages: list[dict], tools: list[dict]) -> int:
+    """How much is about to be sent, so the trace can say so before the server has answered."""
+    return len(system or "") + sum(len(str(item.get("content") or "")) + len(db.dumps(item.get("tool_calls") or [])) for item in messages) + len(db.dumps(tools))
+
+
 def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: int) -> dict:
     data = node["data"]
-    tools, collaborators, labels = _tools(ctx, node, depth)
-    by_name = {tool.name: tool for tool in tools}
-    system = _system(ctx, node, collaborators, labels)
-    messages: list[dict] = [{"role": "user", "content": prompt}]
     calls: list[dict] = []
     tokens = [0, 0]
     route = ""
@@ -724,6 +738,12 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
         with db.connection() as conn:
             conn.execute("UPDATE steps SET thoughts = ? WHERE id = ?", (db.dumps(shown), step_id))
 
+    activity("prepare", "Getting ready")
+    tools, collaborators, labels = _tools(ctx, node, depth, on_wait=lambda label: activity("prepare", label))
+    by_name = {tool.name: tool for tool in tools}
+    system = _system(ctx, node, collaborators, labels)
+    messages: list[dict] = [{"role": "user", "content": prompt}]
+
     text = ""
     wrapping = False
     for turn in range(limit + 1):
@@ -735,9 +755,13 @@ def _agent_turns(ctx: RunContext, node: dict, step_id: str, prompt: str, depth: 
                 "and a short summary of what is still to do.")})
         elif turn == limit:
             messages.append({"role": "user", "content": "You have used all your tool calls. Give your final output now."})
-        activity("model", models.model_name(ctx.cfg, "llm", data["model"]))
+        model_name = models.model_name(ctx.cfg, "llm", data["model"])
+        specs = [tool.spec() for tool in offer]
+        sent = _context_chars(system, messages, specs)
+        activity("model", model_name, {"phase": "sending", "chars": sent})
+        options["context_chars"] = sent
         asked_at = time.monotonic()
-        reply = _ask_model(ctx, activity, ctx.cfg, system, messages, [tool.spec() for tool in offer], model=data["model"], options=options)
+        reply = _ask_model(ctx, activity, ctx.cfg, system, messages, specs, model=data["model"], options=options)
         took = int((time.monotonic() - asked_at) * 1000)
         timing["model_ms"] += took
         timing["model_turns"].append({"turn": turn + 1, "ms": took, "tool_calls": len(reply["tool_calls"]), **_turn_figures(reply)})
